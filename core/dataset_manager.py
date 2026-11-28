@@ -267,7 +267,13 @@ def save_dataset(content: bytes, filename: str, name: str | None = None,
     df = df.dropna(axis=1, how='all')
     if df.empty or df.shape[1] < 2:
         raise ValueError('数据至少需要一列特征与一列目标')
-    target = target_col if target_col in df.columns else df.columns[-1]
+    # target_col 传空字符串表示「不设目标列」，整份数据按聚类处理
+    if target_col == '':
+        target = None
+    elif target_col in (None, *tuple(df.columns)):
+        target = target_col if target_col in df.columns else df.columns[-1]
+    else:
+        target = df.columns[-1]
     task_type = infer_task_type(df, target)
     digest = hashlib.sha256(df.to_csv(index=False).encode('utf-8')).hexdigest()
     for item in list_datasets():
@@ -283,7 +289,7 @@ def save_dataset(content: bytes, filename: str, name: str | None = None,
         'source': 'upload',
         'task_type': task_type,
         'n_samples': len(df),
-        'n_features': df.shape[1] - 1,
+        'n_features': df.shape[1] - (1 if target else 0),
         'target_col': target,
         'file_path': str(path),
         'checksum': digest,

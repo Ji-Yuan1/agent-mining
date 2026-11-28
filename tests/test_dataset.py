@@ -84,3 +84,27 @@ def test_rename_keeps_id_and_file():
         dataset_manager.rename_dataset(record['dataset_id'], '   ')
     assert dataset_manager.find_dataset(record['dataset_id'])['name'] == '新名字'
     dataset_manager.delete_dataset(record['dataset_id'])
+
+
+def test_save_without_target_marks_clustering():
+    """目标列传空字符串表示不设目标列，整份数据按聚类入库。"""
+    payload = ('年龄,消费,品类\n18,120,数码\n25,80,服饰\n40,300,家居\n').encode('utf-8')
+    record = dataset_manager.save_dataset(payload, 'cluster_only.csv', '纯聚类集', '')
+    try:
+        assert record['target_col'] is None
+        assert record['task_type'] == 'clustering'
+        assert record['n_features'] == 3
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])
+
+
+def test_chinese_columns_are_kept():
+    """中文表头不能被清洗成 col/col_2，否则模型里看不出列含义。"""
+    payload = '月费(元),是否续费\n199,是\n260,否\n'.encode('utf-8')
+    record = dataset_manager.save_dataset(payload, 'cn_cols.csv', '中文列名', '是否续费')
+    try:
+        import pandas as pd
+        df, _ = dataset_manager.get_dataset(record['dataset_id'])
+        assert list(df.columns) == ['月费_元', '是否续费']
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])

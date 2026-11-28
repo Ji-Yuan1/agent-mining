@@ -297,7 +297,14 @@ with st.sidebar:
             except Exception as exc:
                 st.warning(f'预览失败：{exc}')
             if preview is not None:
-                target = st.selectbox('目标列', list(preview.columns), index=len(preview.columns) - 1)
+                cols = list(preview.columns)
+                no_target = '（不设目标列，按聚类处理）'
+                target_pick = st.selectbox(
+                    '目标列', [no_target] + cols, index=len(cols),
+                    help='分类/回归要指定目标列（默认取最后一列）；纯聚类数据没有答案列，选第一项。')
+                target = '' if target_pick == no_target else target_pick
+                if target == '':
+                    st.caption('不设目标列：导入后按聚类数据集处理，可做标准化、编码、聚类与画图。')
                 name = st.text_input('数据集名称', value=Path(upload.name).stem)
                 st.caption('点「入库」后，这份数据才会出现在上方「数据集」下拉里。')
                 if st.button('入库'):
@@ -355,7 +362,8 @@ with st.sidebar:
     st.divider()
     mode = st.radio('工作模式', ['手动流程', '自然语言'], help='新手推荐「自然语言」：说一句话自动完成；'
                                                              '「手动流程」可以自己挑选和编排每个工具。')
-    st.caption(f"当前目标列：{meta['target_col']}；来源：{'内置' if meta['source'] == 'builtin' else '上传'}")
+    target_show = meta['target_col'] or '无（按聚类处理）'
+    st.caption(f"当前目标列：{target_show}；来源：{'内置' if meta['source'] == 'builtin' else '上传'}")
 
 df, _ = dataset_manager.get_dataset(dataset_id)
 

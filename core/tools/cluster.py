@@ -99,6 +99,12 @@ def silhouette(ctx: dict, metric: str = 'euclidean') -> dict:
     for value in unique:
         mask = labels == value
         per_cluster[int(value)] = int(mask.sum())
+    if score >= 0.5:
+        judge = '高于 0.5，簇结构清晰'
+    elif score >= 0.35:
+        judge = '处于 0.35~0.5 之间，簇结构中等，可换簇数或先标准化再试'
+    else:
+        judge = '低于 0.35，簇间重叠较多，建议调整簇数或换算法'
     return result(data=pd.DataFrame({'簇': list(per_cluster.keys()), '样本数': list(per_cluster.values())}),
                   metrics={'silhouette': round(score, 4), 'metric': metric},
-                  message=f'轮廓系数为 {score:.3f}，大于 0.5 说明簇结构清晰，低于 0.35 说明簇间重叠较多')
+                  message=f'轮廓系数为 {score:.3f}，{judge}')
