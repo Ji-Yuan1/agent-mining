@@ -1,0 +1,194 @@
+"""意图解析：内置词典、槽位模板与正则，把自然语言转换为结构化任务描述。"""
+from __future__ import annotations
+
+import re
+
+DATASET_TERMS = {
+    'iris': ['iris', '鸢尾花', '鸢尾'],
+    'wine': ['wine', '红酒', '葡萄酒'],
+    'digits': ['digits', '手写数字', '数字识别'],
+    'breast_cancer': ['breast_cancer', '乳腺癌', '乳腺'],
+    'diabetes': ['diabetes', '糖尿病'],
+    'california_housing': ['california_housing', '加州房价', '房价', '住房'],
+}
+
+ALGO_TERMS = {
+    'T08': ['朴素贝叶斯', '贝叶斯', 'naive bayes', 'naivebayes'],
+    'T07': ['knn', 'k 近邻', 'k近邻', '最近邻'],
+    'T09': ['决策树', 'decisiontree', 'decision tree'],
+    'T10': ['随机森林', 'randomforest', 'random forest'],
+    'T11': ['支持向量机', 'svm', '支持向量'],
+    'T12': ['逻辑回归', 'logistic'],
+    'T15': ['kmeans', 'k 均值', 'k均值', '均值聚类'],
+    'T16': ['dbscan', '密度聚类'],
+    'T17': ['层次聚类', 'agglomerative'],
+}
+
+TASK_TERMS = {
+    'classification': ['分类', '判别', '识别', '预测类别', '二分类', '多分类',
+                       '预测', '会不会', '是否', '流失', '跑掉', '打标签', '归类', '哪些人'],
+    'clustering': ['聚类', '分群', '分组', '簇', '分成', '分为', '划分成', '几类', '分堆', '聚一聚'],
+    'regression': ['回归', '预测数值', '预测房价', '预测价格'],
+    'visualize': ['散点图', '散点', '直方图', '分布图', '分布', '箱线图', '箱型图', '热力图',
+                  '相关性图', '相关性', '柱状图', '饼图', '画图', '绘图', '可视化', '画出来',
+                  '画个图', '画个', '出图'],
+}
+
+CHART_TERMS = {
+    'scatter': ['散点'],
+    'box': ['箱线', '箱型', 'boxplot'],
+    'heatmap': ['热力', '相关性'],
+    'hist': ['直方', '分布', 'hist'],
+}
+
+METRIC_TERMS = ['精确率', '召回率', '准确率', 'f1', '混淆矩阵', '指标', '精准率']
+PLOT_TERMS = ['画', '图', '可视化', '展示', '分布']
+STANDARD_TERMS = ['标准化', 'z-score', 'zscore', '零均值', '统一量纲']
+NORMALIZE_TERMS = ['归一化', '缩放到', '0-1']
+MISSING_TERMS = ['缺失', '空值', '填补', '填充']
+DIM_TERMS = ['降维', '主成分', 'pca']
+
+CN_NUM = {'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5,
+          '六': 6, '七': 7, '八': 8, '九': 9, '十': 10}
+
+
+def _to_int(text: str) -> int | None:
+    text = text.strip()
+    if text.isdigit():
+        return int(text)
+    return CN_NUM.get(text)
+
+
+def _hits(haystack: str, terms: list[str]) -> list[str]:
+    found = []
+    for term in terms:
+        if term.lower() in haystack:
+            found.append(term)
+    return found
+
+
+def parse(text: str) -> dict:
+    """解析用户语句，返回结构化任务描述与解析证据。"""
+    raw = text or ''
+    lowered = raw.lower().replace('（', '(').replace('）', ')')
+
+    dataset_hits = []
+    for key, terms in DATASET_TERMS.items():
+        matched = _hits(lowered, terms)
+        if matched:
+            dataset_hits.append({'dataset_id': key, 'terms': matched})
+
+    algorithm = None
+    algorithm_term = ''
+    for tool_id, terms in ALGO_TERMS.items():
+        matched = _hits(lowered, terms)
+        if matched:
+            longest = max(matched, key=len)
+            if len(longest) > len(algorithm_term):
+                algorithm, algorithm_term = tool_id, longest
+
+    task_hits = {}
+    for task_type, terms in TASK_TERMS.items():
+        matched = _hits(lowered, terms)
+        if matched:
+            task_hits[task_type] = matched
+
+    # 画图意图单独记，只有没有建模意图时才当成可视化任务，
+    # 这样“用决策树分类并画混淆矩阵”仍然走分类流程
+    viz_terms = task_hits.pop('visualize', [])
+
+    task_type = 'unknown'
+    if task_hits:
+        # 取命中词最长的一类，避免“分成三类”被当作分类
+        priority = sorted(task_hits.items(), key=lambda kv: max(len(t) for t in kv[1]), reverse=True)
+        task_type = priority[0][0]
+    if task_type == 'unknown' and algorithm:
+        task_type = 'clustering' if algorithm in ('T15', 'T16', 'T17') else 'classification'
+    if task_type == 'unknown' and viz_terms:
+        task_type = 'visualize'
+
+    chart = None
+    if task_type == 'visualize':
+        for name, terms in CHART_TERMS.items():
+            if _hits(lowered, terms):
+                chart = name
+                break
+        chart = chart or 'hist'
+
+    n_clusters = None
+    match = re.search(r'(?:分成|分为|聚成|划分成)\s*([0-9一二两三四五六七八九十]+)\s*(?:类|个簇|簇|组)', lowered)
+    if match:
+        n_clusters = _to_int(match.group(1))
+    if n_clusters is None:
+        match = re.search(r'([0-9一二两三四五六七八九十]+)\s*(?:个)?簇', lowered)
+        if match:
+            n_clusters = _to_int(match.group(1))
+
+    n_components = None
+    match = re.search(r'(?:降(?:到|成|为|至)?|压缩到)\s*([0-9一二两三四五六七八九十]+)\s*维', lowered)
+    if match:
+        n_components = _to_int(match.group(1))
+    if n_components is None:
+        match = re.search(r'([0-9一二两三四五六七八九十]+)\s*维', lowered)
+        if match:
+            n_components = _to_int(match.group(1))
+
+    metrics_hit = _hits(lowered, METRIC_TERMS)
+    plot_hit = _hits(lowered, PLOT_TERMS)
+    standard_hit = _hits(lowered, STANDARD_TERMS)
+    normalize_hit = _hits(lowered, NORMALIZE_TERMS)
+    missing_hit = _hits(lowered, MISSING_TERMS)
+    dim_hit = _hits(lowered, DIM_TERMS)
+    if n_components and not dim_hit:
+        dim_hit = ['维数']
+
+    ambiguous = []
+    if not dataset_hits:
+        ambiguous.append('dataset')
+    if task_type == 'unknown':
+        ambiguous.append('task')
+    if task_type == 'clustering' and n_clusters is None and algorithm == 'T15':
+        ambiguous.append('n_clusters')
+
+    return {
+        'text': raw,
+        'task_type': task_type,
+        'chart': chart,
+        'datasets': dataset_hits,
+        'algorithm': algorithm,
+        'n_clusters': n_clusters,
+        'n_components': n_components,
+        'need_metrics': bool(metrics_hit) or task_type == 'classification',
+        'need_plot': bool(plot_hit) or bool(viz_terms) or task_type in ('clustering', 'visualize'),
+        'standardize': bool(standard_hit),
+        'normalize': bool(normalize_hit),
+        'fill_missing': bool(missing_hit),
+        'dimension': bool(dim_hit) or bool(n_components),
+        'ambiguous': ambiguous,
+        'evidence': {
+            'dataset_terms': [t for item in dataset_hits for t in item['terms']],
+            'algorithm_term': algorithm_term,
+            'task_terms': {k: v for k, v in task_hits.items()},
+            'chart_terms': viz_terms,
+            'metric_terms': metrics_hit,
+            'plot_terms': plot_hit,
+        },
+    }
+
+
+def describe(intent: dict) -> str:
+    """把解析结果转成便于界面展示的一段话。"""
+    task_label = {'classification': '分类', 'clustering': '聚类', 'regression': '回归',
+                  'visualize': '可视化', 'unknown': '未识别'}[intent['task_type']]
+    algo = intent['algorithm'] or '未指定'
+    dataset = '、'.join(item['dataset_id'] for item in intent['datasets']) or '未指定'
+    parts = [f'任务类型：{task_label}', f'数据集线索：{dataset}', f'算法线索：{algo}']
+    if intent.get('chart'):
+        chart_name = {'scatter': '散点图', 'hist': '直方图', 'box': '箱线图', 'heatmap': '热力图'}
+        parts.append(f'图表类型：{chart_name.get(intent["chart"], intent["chart"])}')
+    if intent['n_clusters']:
+        parts.append(f'簇数：{intent["n_clusters"]}')
+    if intent['n_components']:
+        parts.append(f'降维维数：{intent["n_components"]}')
+    parts.append('需要指标' if intent['need_metrics'] else '不需要指标')
+    return '；'.join(parts)

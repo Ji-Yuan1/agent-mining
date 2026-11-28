@@ -1,0 +1,279 @@
+"""数据集注册表：SQLite 存储、内置数据集导入、CSV 入库与统一取数接口。"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import json
+import re
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+from sklearn import datasets
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / 'data'
+BUILTIN_DIR = DATA_DIR / 'builtin'
+UPLOAD_DIR = DATA_DIR / 'uploads'
+DB_PATH = DATA_DIR / 'registry.db'
+
+# (数据集标识, 中文名称, 加载函数)
+BUILTIN_SETS = [
+    ('iris', '鸢尾花 iris', datasets.load_iris),
+    ('wine', '红酒 wine', datasets.load_wine),
+    ('digits', '手写数字 digits', datasets.load_digits),
+    ('breast_cancer', '乳腺癌 breast_cancer', datasets.load_breast_cancer),
+    ('diabetes', '糖尿病 diabetes', datasets.load_diabetes),
+    ('california_housing', '加州房价 california_housing', datasets.fetch_california_housing),
+]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS datasets (
+    dataset_id TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    task_type  TEXT NOT NULL,
+    n_samples  INTEGER NOT NULL,
+    n_features INTEGER NOT NULL,
+    target_col TEXT,
+    file_path  TEXT NOT NULL,
+    checksum   TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
+
+def _connect() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@contextmanager
+def connection():
+    """提交后关闭连接，避免句柄泄漏。"""
+    conn = _connect()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+SKIP_FILE = DATA_DIR / 'builtin_skip.json'
+
+
+def _skip_keys() -> set[str]:
+    if not SKIP_FILE.exists():
+        return set()
+    try:
+        return set(json.loads(SKIP_FILE.read_text(encoding='utf-8')))
+    except (json.JSONDecodeError, OSError):
+        return set()
+
+
+def _mark_skip(key: str) -> None:
+    keys = _skip_keys()
+    keys.add(key)
+    SKIP_FILE.write_text(json.dumps(sorted(keys), ensure_ascii=False), encoding='utf-8')
+
+
+def _slug(text: str) -> str:
+    clean = re.sub(r'[^0-9A-Za-z\u4e00-\u9fa5]+', '_', text).strip('_')
+    return clean or 'dataset'
+
+
+def _clean_columns(columns) -> list[str]:
+    out = []
+    for col in columns:
+        name = str(col).strip()
+        name = name.replace(' (cm)', '_cm').replace('(', '_').replace(')', '')
+        name = re.sub(r'\s+', '_', name)
+        name = re.sub(r'[^0-9A-Za-z_]+', '_', name).strip('_')
+        out.append(name or 'col')
+    # 去重，保持顺序
+    seen: dict[str, int] = {}
+    result = []
+    for name in out:
+        if name in seen:
+            seen[name] += 1
+            result.append(f'{name}_{seen[name]}')
+        else:
+            seen[name] = 1
+            result.append(name)
+    return result
+
+
+def infer_task_type(df: pd.DataFrame, target_col: str | None) -> str:
+    """按目标列推断任务类型：无目标列为聚类，离散取值为分类，连续取值为回归。"""
+    if not target_col or target_col not in df.columns:
+        return 'clustering'
+    series = df[target_col]
+    if not pd.api.types.is_numeric_dtype(series):
+        return 'classification'
+    unique = series.nunique(dropna=True)
+    if pd.api.types.is_integer_dtype(series) and unique <= 30:
+        return 'classification'
+    return 'regression'
+
+
+def _bunch_to_frame(bunch) -> tuple[pd.DataFrame, str, str]:
+    """把 sklearn 数据集转换为 DataFrame，返回 (数据, 目标列名, 任务类型)。"""
+    columns = _clean_columns(bunch.feature_names)
+    df = pd.DataFrame(bunch.data, columns=columns)
+    target = pd.Series(bunch.target)
+    names = getattr(bunch, 'target_names', None)
+    if names is not None and len(names) == target.nunique() and not pd.api.types.is_float_dtype(target):
+        target = target.map(lambda i: str(names[int(i)]))
+    df['target'] = target.values
+    task_type = infer_task_type(df, 'target')
+    return df, 'target', task_type
+
+
+def checksum_of(path: Path) -> str:
+    sha = hashlib.sha256()
+    sha.update(path.read_bytes())
+    return sha.hexdigest()
+
+
+def init_db() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    BUILTIN_DIR.mkdir(parents=True, exist_ok=True)
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    with connection() as conn:
+        conn.executescript(SCHEMA)
+
+
+def _insert(conn, record: dict) -> None:
+    conn.execute(
+        'INSERT OR REPLACE INTO datasets '
+        '(dataset_id,name,source,task_type,n_samples,n_features,target_col,file_path,checksum,created_at) '
+        'VALUES (:dataset_id,:name,:source,:task_type,:n_samples,:n_features,:target_col,:file_path,:checksum,:created_at)',
+        record,
+    )
+
+
+def ensure_builtin(force: bool = False) -> list[str]:
+    """导入内置数据集，已存在则跳过。返回本次新增的数据集标识。"""
+    init_db()
+    added: list[str] = []
+    existing = {row['dataset_id'] for row in list_datasets()}
+    skipped = _skip_keys()
+    for key, label, loader in BUILTIN_SETS:
+        if key in existing and not force:
+            continue
+        if key in skipped and not force:
+            continue
+        try:
+            bunch = loader()
+        except Exception:
+            _mark_skip(key)
+            continue
+        df, target, task_type = _bunch_to_frame(bunch)
+        path = BUILTIN_DIR / f'{key}.csv'
+        df.to_csv(path, index=False, encoding='utf-8')
+        record = {
+            'dataset_id': key,
+            'name': label,
+            'source': 'builtin',
+            'task_type': task_type,
+            'n_samples': len(df),
+            'n_features': df.shape[1] - 1,
+            'target_col': target,
+            'file_path': str(path),
+            'checksum': checksum_of(path),
+            'created_at': datetime.now().isoformat(timespec='seconds'),
+        }
+        with connection() as conn:
+            _insert(conn, record)
+        added.append(key)
+    return added
+
+
+def list_datasets(task_type: str | None = None) -> list[dict]:
+    init_db()
+    with connection() as conn:
+        rows = conn.execute('SELECT * FROM datasets ORDER BY source, name').fetchall()
+    items = [dict(row) for row in rows]
+    if task_type:
+        items = [item for item in items if item['task_type'] == task_type]
+    return items
+
+
+def find_dataset(dataset_id: str) -> dict | None:
+    for item in list_datasets():
+        if item['dataset_id'] == dataset_id:
+            return item
+    return None
+
+
+def get_dataset(dataset_id: str) -> tuple[pd.DataFrame, dict]:
+    meta = find_dataset(dataset_id)
+    if meta is None:
+        raise KeyError(f'数据集不存在：{dataset_id}')
+    path = Path(meta['file_path'])
+    if not path.exists():
+        raise FileNotFoundError(f'数据文件缺失：{path}')
+    df = pd.read_csv(path)
+    return df, meta
+
+
+def save_dataset(content: bytes, filename: str, name: str | None = None,
+                 target_col: str | None = None) -> dict:
+    """CSV 入库：编码探测、类型推断、默认目标列、重名校验。"""
+    init_db()
+    raw = DATA_DIR / f'_tmp_{_slug(filename)}'
+    raw.write_bytes(content)
+    df = None
+    for encoding in ('utf-8-sig', 'utf-8', 'gb18030'):
+        try:
+            df = pd.read_csv(raw, sep=None, engine='python', encoding=encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    raw.unlink(missing_ok=True)
+    if df is None:
+        raise ValueError('CSV 解析失败，请检查文件编码与分隔符')
+    df.columns = _clean_columns(df.columns)
+    df = df.dropna(axis=1, how='all')
+    if df.empty or df.shape[1] < 2:
+        raise ValueError('数据至少需要一列特征与一列目标')
+    target = target_col if target_col in df.columns else df.columns[-1]
+    task_type = infer_task_type(df, target)
+    digest = hashlib.sha256(df.to_csv(index=False).encode('utf-8')).hexdigest()
+    for item in list_datasets():
+        if item['checksum'] == digest:
+            raise ValueError(f'该数据已存在：{item["name"]}（{item["dataset_id"]}）')
+    display = name or Path(filename).stem
+    dataset_id = 'u_' + digest[:10]
+    path = UPLOAD_DIR / f'{dataset_id}.csv'
+    df.to_csv(path, index=False, encoding='utf-8')
+    record = {
+        'dataset_id': dataset_id,
+        'name': display,
+        'source': 'upload',
+        'task_type': task_type,
+        'n_samples': len(df),
+        'n_features': df.shape[1] - 1,
+        'target_col': target,
+        'file_path': str(path),
+        'checksum': digest,
+        'created_at': datetime.now().isoformat(timespec='seconds'),
+    }
+    with connection() as conn:
+        _insert(conn, record)
+    return record
+
+
+def delete_dataset(dataset_id: str) -> bool:
+    meta = find_dataset(dataset_id)
+    if meta is None:
+        return False
+    path = Path(meta['file_path'])
+    if path.exists():
+        path.unlink()
+    with connection() as conn:
+        conn.execute('DELETE FROM datasets WHERE dataset_id = ?', (dataset_id,))
+    return True

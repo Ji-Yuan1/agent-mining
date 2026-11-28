@@ -1,0 +1,170 @@
+"""预处理工具：缺失值填充、标准化、归一化、类别编码、训练测试划分与主成分降维。"""
+from __future__ import annotations
+
+import pandas as pd
+from sklearn.decomposition import PCA
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder, MinMaxScaler, StandardScaler
+
+from ..tool_registry import Param, ToolSpec, result, tool
+from .common import feature_columns, numeric_columns
+
+
+@tool(ToolSpec(
+    'T01', '缺失值填充', 'preprocess', '按列填充缺失值，支持均值、中位数、众数与常数',
+    params=[
+        Param('method', 'choice', 'mean', '填充方式', ['mean', 'median', 'mode', 'constant']),
+        Param('constant_value', 'float', 0.0, '常数填充值，仅 method=constant 时生效'),
+        Param('columns', 'columns', None, '参与填充的列，留空表示存在缺失的全部列'),
+    ],
+    outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
+def fill_missing(ctx: dict, method: str = 'mean', constant_value: float = 0.0,
+                 columns: list | None = None) -> dict:
+    df = ctx['data'].copy()
+    cols = columns or [c for c in df.columns if df[c].isna().any()]
+    if not cols:
+        return result(data=df, metrics={'filled': 0}, message='没有需要填充的缺失值')
+    filled = 0
+    for col in cols:
+        if col not in df.columns:
+            raise KeyError(col)
+        missing = int(df[col].isna().sum())
+        if missing == 0:
+            continue
+        if method == 'constant':
+            value = constant_value
+        elif not pd.api.types.is_numeric_dtype(df[col]):
+            value = df[col].mode(dropna=True).iloc[0]
+        elif method == 'mean':
+            value = df[col].mean()
+        elif method == 'median':
+            value = df[col].median()
+        else:
+            value = df[col].mode(dropna=True).iloc[0]
+        df[col] = df[col].fillna(value)
+        filled += missing
+    return result(data=df, metrics={'filled': filled, 'columns': len(cols)},
+                  message=f'共填充 {filled} 个缺失值，涉及 {len(cols)} 列')
+
+
+@tool(ToolSpec(
+    'T02', '标准化', 'preprocess', '按列做零均值单位方差变换，适用于距离类与核方法',
+    params=[Param('columns', 'columns', None, '参与标准化的列，留空表示全部数值特征')],
+    outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
+def standardize(ctx: dict, columns: list | None = None) -> dict:
+    df = ctx['data'].copy()
+    target = ctx.get('target')
+    cols = columns or numeric_columns(df, [target] if target else None)
+    if not cols:
+        raise ValueError('没有可用于标准化的数值列')
+    scaler = StandardScaler()
+    scaled = scaler.fit_transform(df[cols])
+    for index, col in enumerate(cols):
+        df[col] = scaled[:, index]
+    return result(data=df, metrics={'n_features': len(cols)},
+                  message=f'已标准化 {len(cols)} 个特征列')
+
+
+@tool(ToolSpec(
+    'T03', '归一化', 'preprocess', '按列缩放到指定区间，默认 0 至 1',
+    params=[
+        Param('low', 'float', 0.0, '区间下界'),
+        Param('high', 'float', 1.0, '区间上界'),
+        Param('columns', 'columns', None, '参与归一化的列，留空表示全部数值特征'),
+    ],
+    outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
+def normalize(ctx: dict, low: float = 0.0, high: float = 1.0, columns: list | None = None) -> dict:
+    if low >= high:
+        raise ValueError('归一化区间下界必须小于上界')
+    df = ctx['data'].copy()
+    target = ctx.get('target')
+    cols = columns or numeric_columns(df, [target] if target else None)
+    scaler = MinMaxScaler(feature_range=(low, high))
+    scaled = scaler.fit_transform(df[cols])
+    for index, col in enumerate(cols):
+        df[col] = scaled[:, index]
+    return result(data=df, metrics={'n_features': len(cols)},
+                  message=f'已把 {len(cols)} 个特征归一化到 [{low}, {high}]')
+
+
+@tool(ToolSpec(
+    'T04', '类别编码', 'preprocess', '把文本类别列转换为数值，支持标签编码与独热编码',
+    params=[
+        Param('method', 'choice', 'label', '编码方式', ['label', 'onehot']),
+        Param('columns', 'columns', None, '参与编码的列，留空表示全部文本列（不含目标列）'),
+    ],
+    outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
+def encode_categorical(ctx: dict, method: str = 'label', columns: list | None = None) -> dict:
+    df = ctx['data'].copy()
+    target = ctx.get('target')
+    cols = columns or [c for c in df.columns if c != target and not pd.api.types.is_numeric_dtype(df[c])]
+    if not cols:
+        return result(data=df, metrics={'encoded': 0}, message='没有需要编码的文本列')
+    if method == 'label':
+        mapping = {}
+        for col in cols:
+            encoder = LabelEncoder()
+            df[col] = encoder.fit_transform(df[col].astype(str))
+            mapping[col] = {str(k): int(v) for k, v in zip(encoder.classes_, range(len(encoder.classes_)))}
+        state = {'label_map': mapping}
+        message = f'已对 {len(cols)} 列做标签编码'
+    else:
+        before = df.shape[1]
+        df = pd.get_dummies(df, columns=cols, drop_first=False)
+        bool_cols = [c for c in df.columns if df[c].dtype == bool]
+        df[bool_cols] = df[bool_cols].astype(int)
+        state = {'onehot_columns': list(cols), 'expanded': df.shape[1] - before}
+        message = f'已对 {len(cols)} 列做独热编码，列数由 {before} 增加到 {df.shape[1]}'
+    return result(data=df, metrics={'encoded': len(cols)}, state=state, message=message)
+
+
+@tool(ToolSpec(
+    'T05', '训练测试划分', 'preprocess', '按比例划分训练集与测试集，分类任务可分层抽样',
+    params=[
+        Param('test_size', 'float', 0.3, '测试集比例', min=0.05, max=0.9),
+        Param('random_state', 'int', 42, '随机种子'),
+        Param('stratify', 'bool', True, '分类任务是否按类别分层'),
+    ],
+    outputs=['train', 'test'], task_types=['classification', 'regression'], priority='P0'))
+def split_dataset(ctx: dict, test_size: float = 0.3, random_state: int = 42,
+                  stratify: bool = True) -> dict:
+    df = ctx['data']
+    target = ctx.get('target')
+    if not target or target not in df.columns:
+        raise ValueError('划分训练测试集需要目标列，当前数据未指定目标列')
+    strat = None
+    if stratify:
+        counts = df[target].value_counts()
+        strat = df[target] if len(counts) > 1 and counts.min() >= 2 else None
+    train, test = train_test_split(df, test_size=test_size, random_state=random_state, stratify=strat)
+    return result(
+        data=None,
+        metrics={'train_rows': len(train), 'test_rows': len(test), 'stratified': strat is not None},
+        state={'train': train, 'test': test},
+        message=f'训练集 {len(train)} 条，测试集 {len(test)} 条')
+
+
+@tool(ToolSpec(
+    'T06', '主成分降维', 'preprocess', '标准化后用主成分分析降到指定维数，便于聚类与可视化',
+    params=[
+        Param('n_components', 'int', 2, '保留的主成分个数', min=1, max=20),
+        Param('columns', 'columns', None, '参与降维的列，留空表示全部数值特征'),
+    ],
+    outputs=['data'], task_types=['clustering', 'classification'], priority='P1'))
+def pca_reduce(ctx: dict, n_components: int = 2, columns: list | None = None) -> dict:
+    df = ctx['data']
+    target = ctx.get('target')
+    cols = columns or feature_columns(df, target)
+    if n_components > len(cols):
+        raise ValueError(f'主成分个数不得超过特征数 {len(cols)}')
+    scaled = StandardScaler().fit_transform(df[cols])
+    pca = PCA(n_components=n_components)
+    reduced = pca.fit_transform(scaled)
+    out = pd.DataFrame(reduced, columns=[f'PC{i + 1}' for i in range(n_components)], index=df.index)
+    if target and target in df.columns:
+        out[target] = df[target].values
+    ratio = float(pca.explained_variance_ratio_.sum())
+    return result(data=out,
+                  metrics={'explained_variance': round(ratio, 4), 'components': n_components},
+                  state={'pca_columns': list(out.columns[:n_components])},
+                  message=f'降维到 {n_components} 维，累计方差贡献率 {ratio:.2%}')

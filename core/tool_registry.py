@@ -1,0 +1,147 @@
+"""工具注册表：统一契约、参数校验与调用封装。"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import pandas as pd
+
+
+@dataclass
+class Param:
+    name: str
+    type: str  # int / float / bool / str / choice / columns
+    default: Any = None
+    desc: str = ''
+    choices: list = field(default_factory=list)
+    min: float | None = None
+    max: float | None = None
+
+
+@dataclass
+class ToolSpec:
+    tool_id: str
+    name: str
+    category: str
+    description: str
+    params: list[Param] = field(default_factory=list)
+    inputs: str = 'dataframe'
+    outputs: list[str] = field(default_factory=list)
+    task_types: list[str] = field(default_factory=list)
+    priority: str = 'P0'
+
+
+REGISTRY: dict[str, tuple[ToolSpec, Callable]] = {}
+
+
+def _ensure_loaded() -> None:
+    """首次访问注册表时惰性导入工具模块，保证任何入口都能拿到完整工具集。"""
+    if not REGISTRY:
+        from . import tools  # noqa: F401  触发各工具模块的注册
+
+
+def tool(spec: ToolSpec):
+    def wrapper(func: Callable):
+        REGISTRY[spec.tool_id] = (spec, func)
+        return func
+
+    return wrapper
+
+
+def result(status: str = 'success', data: Any = None, figure: str | None = None,
+           metrics: dict | None = None, message: str = '', state: dict | None = None) -> dict:
+    return {
+        'status': status,
+        'data': data,
+        'figure': figure,
+        'metrics': metrics or {},
+        'message': message,
+        'state': state or {},
+    }
+
+
+def list_tools(category: str | None = None) -> list[ToolSpec]:
+    _ensure_loaded()
+    specs = [spec for spec, _ in REGISTRY.values()]
+    if category:
+        specs = [spec for spec in specs if spec.category == category]
+    return sorted(specs, key=lambda s: s.tool_id)
+
+
+def get_spec(tool_id: str) -> ToolSpec:
+    _ensure_loaded()
+    if tool_id not in REGISTRY:
+        raise KeyError(f'工具不存在：{tool_id}')
+    return REGISTRY[tool_id][0]
+
+
+def _cast_value(param: Param, value: Any) -> Any:
+    if value is None:
+        return None
+    if param.type == 'int':
+        value = int(value)
+    elif param.type == 'float':
+        value = float(value)
+    elif param.type == 'bool':
+        value = bool(value)
+    elif param.type == 'str':
+        value = str(value)
+    elif param.type == 'choice':
+        value = str(value)
+        if param.choices and value not in param.choices:
+            raise ValueError(f'参数 {param.name} 取值应为 {param.choices} 之一')
+    elif param.type == 'columns':
+        if isinstance(value, pd.Series):
+            value = value.tolist()
+        if isinstance(value, (list, tuple, set)):
+            value = [str(v) for v in value]
+        elif isinstance(value, str):
+            value = [v.strip() for v in value.split(',') if v.strip()]
+    else:
+        raise ValueError(f'未知参数类型：{param.type}')
+    if param.min is not None and isinstance(value, (int, float)) and value < param.min:
+        raise ValueError(f'参数 {param.name} 不得小于 {param.min}')
+    if param.max is not None and isinstance(value, (int, float)) and value > param.max:
+        raise ValueError(f'参数 {param.name} 不得大于 {param.max}')
+    return value
+
+
+def coerce_params(spec: ToolSpec, params: dict | None) -> dict:
+    """按声明校验并转换参数，未声明的参数直接拒绝。"""
+    params = params or {}
+    allowed = {p.name for p in spec.params}
+    unknown = set(params) - allowed
+    if unknown:
+        raise ValueError(f'存在未声明参数：{sorted(unknown)}')
+    casted: dict = {}
+    for param in spec.params:
+        raw = params.get(param.name, param.default)
+        value = _cast_value(param, raw)
+        if value is None and param.default is not None:
+            value = param.default
+        casted[param.name] = value
+    return casted
+
+
+def invoke(tool_id: str, ctx: dict, params: dict | None = None) -> dict:
+    """调用工具：成功与失败返回同一结构，异常转换为可读提示。"""
+    _ensure_loaded()
+    if tool_id not in REGISTRY:
+        return result('error', message=f'工具不存在：{tool_id}')
+    spec, func = REGISTRY[tool_id]
+    try:
+        casted = coerce_params(spec, params)
+    except ValueError as exc:
+        return result('error', message=f'参数不合法：{exc}')
+    try:
+        out = func(ctx, **casted)
+    except KeyError as exc:
+        return result('error', message=f'输入缺少必要数据：{exc}')
+    except Exception as exc:  # 工具内部异常统一转可读提示
+        return result('error', message=f'{spec.name}执行失败：{exc}')
+    if not isinstance(out, dict):
+        return result('error', message=f'{spec.name}返回结构不符合契约')
+    merged = result('success', out.get('data'), out.get('figure'), out.get('metrics'),
+                    out.get('message', ''), out.get('state'))
+    merged['status'] = out.get('status', 'success')
+    return merged

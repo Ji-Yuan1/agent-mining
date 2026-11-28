@@ -1,0 +1,140 @@
+"""数据集检索与工具选配：本地打分排序与能力矩阵，不依赖在线模型。"""
+from __future__ import annotations
+
+import pandas as pd
+
+from .. import dataset_manager
+
+DISTANCE_TOOLS = {'T07', 'T11', 'T12'}
+
+
+def probe(meta: dict) -> tuple[list[str], int]:
+    """读取数据实况：返回（文本特征列，缺失值总数）。"""
+    try:
+        df, _ = dataset_manager.get_dataset(meta['dataset_id'])
+    except Exception:
+        return [], 0
+    target = meta.get('target_col')
+    text_cols = [c for c in df.columns
+                 if c != target and not pd.api.types.is_numeric_dtype(df[c])]
+    missing = int(df.isna().sum().sum())
+    return text_cols, missing
+
+
+def score_datasets(intent: dict) -> list[dict]:
+    """按名称命中、任务类型匹配与来源偏好打分排序，返回候选及得分依据。"""
+    items = dataset_manager.list_datasets()
+    hints = intent.get('datasets', [])
+    scored = []
+    for item in items:
+        score = 0.0
+        reasons = []
+        for hint in hints:
+            if hint['dataset_id'] == item['dataset_id']:
+                score += 10
+                reasons.append(f'数据集标识命中 {hint["dataset_id"]}')
+            else:
+                for term in hint['terms']:
+                    if term and (term in item['name'].lower() or term in item['dataset_id'].lower()):
+                        score += 6
+                        reasons.append(f'名称命中「{term}」')
+                        break
+        task_type = intent.get('task_type')
+        if task_type and task_type != 'unknown' and item['task_type'] == task_type:
+            score += 3
+            reasons.append('任务类型一致')
+        if item['source'] == 'builtin':
+            score += 0.5
+            reasons.append('内置数据集优先')
+        scored.append({'dataset_id': item['dataset_id'], 'name': item['name'],
+                       'task_type': item['task_type'], 'score': round(score, 1),
+                       'reasons': reasons})
+    scored.sort(key=lambda d: (-d['score'], d['dataset_id']))
+    return scored
+
+
+def build_plan(intent: dict, meta: dict) -> dict:
+    """按任务类型与线索生成步骤链，返回步骤、理由与是否受支持。"""
+    task = intent['task_type']
+    algo = intent['algorithm']
+    steps: list[dict] = []
+    reasons: list[str] = []
+
+    if task == 'regression':
+        return {'steps': [], 'reasons': ['当前工具集覆盖分类、聚类与可视化，暂不支持回归建模'],
+                'supported': False}
+
+    if task == 'visualize':
+        chart = intent.get('chart') or 'hist'
+        mapping = {
+            'scatter': ('T21', {}, '散点图：观察两个数值列之间的关系'),
+            'hist': ('T19', {'bins': 20}, '直方图：查看数值列的分布形态'),
+            'box': ('T20', {}, '箱线图：查看离散程度与异常值'),
+            'heatmap': ('T22', {'method': 'pearson'}, '相关性热力图：查看数值特征之间的相关系数'),
+        }
+        tool_id, params, why = mapping[chart]
+        steps.append({'tool_id': tool_id, 'params': params})
+        reasons.append(why)
+        if not intent.get('chart'):
+            reasons.append('语句未指明图表类型，默认输出分布直方图')
+        return {'steps': steps, 'reasons': reasons, 'supported': True}
+
+    text_cols, missing_total = probe(meta)
+
+    if intent.get('fill_missing') or missing_total > 0:
+        steps.append({'tool_id': 'T01', 'params': {'method': 'mean'}})
+        if intent.get('fill_missing'):
+            reasons.append('语句提到缺失值，先执行缺失值填充')
+        else:
+            reasons.append(f'数据实况检测到 {missing_total} 处缺失值，先填充分布参数')
+
+    if text_cols:
+        steps.append({'tool_id': 'T04', 'params': {'method': 'label'}})
+        reasons.append(f'数据含文本特征列（{"、".join(text_cols)}），先做标签编码')
+
+    if intent.get('normalize'):
+        steps.append({'tool_id': 'T03', 'params': {'low': 0.0, 'high': 1.0}})
+        reasons.append('语句提到归一化')
+
+    if intent.get('standardize') or task == 'clustering' or algo in DISTANCE_TOOLS:
+        steps.append({'tool_id': 'T02', 'params': {}})
+        why = '语句要求标准化' if intent.get('standardize') else (
+            '聚类与距离类模型对特征尺度敏感，默认标准化')
+        reasons.append(why)
+
+    if task == 'classification':
+        steps.append({'tool_id': 'T05', 'params': {'test_size': 0.3, 'random_state': 42, 'stratify': True}})
+        reasons.append('分类任务先划分训练集与测试集，固定随机种子保证可复现')
+        chosen = algo if algo in {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'} else 'T08'
+        steps.append({'tool_id': chosen, 'params': {}})
+        reasons.append(f'按算法线索选配分类器 {chosen}')
+        steps.append({'tool_id': 'T13', 'params': {'average': 'macro'}})
+        reasons.append('评估分类指标，输出准确率、精确率、召回率与 F1')
+        steps.append({'tool_id': 'T14', 'params': {'normalize': False}})
+        reasons.append('输出混淆矩阵，便于查看各类别误判')
+        return {'steps': steps, 'reasons': reasons, 'supported': True}
+
+    # 聚类任务
+    n_components = intent.get('n_components')
+    if intent.get('dimension') or n_components:
+        k = n_components or 2
+        steps.append({'tool_id': 'T06', 'params': {'n_components': k}})
+        reasons.append(f'语句要求降维，先降到 {k} 维便于聚类与可视化')
+    chosen = algo if algo in {'T15', 'T16', 'T17'} else 'T15'
+    if chosen == 'T15':
+        k = intent.get('n_clusters') or 3
+        steps.append({'tool_id': 'T15', 'params': {'n_clusters': k, 'random_state': 42}})
+        reasons.append(f'按簇数线索选配 K 均值，簇数取 {k}；未指定时按默认 3 并在此注明')
+    else:
+        steps.append({'tool_id': chosen, 'params': {}})
+        reasons.append(f'按算法线索选配聚类工具 {chosen}')
+    steps.append({'tool_id': 'T18', 'params': {}})
+    reasons.append('用轮廓系数评估簇结构')
+    steps.append({'tool_id': 'T23', 'params': {'label_col': 'cluster'}})
+    reasons.append('输出聚类结果图')
+    return {'steps': steps, 'reasons': reasons, 'supported': True}
+
+
+def describe_plan(plan: dict, specs: dict) -> str:
+    names = [specs.get(step['tool_id'], step['tool_id']) for step in plan['steps']]
+    return ' → '.join(names)

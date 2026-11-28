@@ -1,0 +1,82 @@
+"""工具层测试：注册表完整性、单工具调用、链路正确性与异常处理。"""
+from __future__ import annotations
+
+import pandas as pd
+
+from core import dataset_manager
+from core.tool_registry import invoke, list_tools
+
+
+def iris_ctx() -> dict:
+    dataset_manager.ensure_builtin()
+    df, meta = dataset_manager.get_dataset('iris')
+    return {'data': df, 'target': meta['target_col']}
+
+
+def test_registry_size_and_required_tools():
+    ids = {spec.tool_id for spec in list_tools()}
+    assert len(ids) >= 15
+    assert {'T01', 'T02', 'T05', 'T08', 'T13', 'T14', 'T15', 'T18', 'T23'} <= ids
+
+
+def test_fill_missing_counts():
+    df = pd.DataFrame({'a': [1.0, None, 3.0], 'b': [4.0, 5.0, 6.0], 'target': [0, 1, 0]})
+    out = invoke('T01', {'data': df, 'target': 'target'}, {'method': 'mean'})
+    assert out['status'] == 'success'
+    assert out['metrics']['filled'] == 1
+    assert out['data']['a'].isna().sum() == 0
+
+
+def test_standardize_zero_mean():
+    ctx = iris_ctx()
+    out = invoke('T02', ctx, {'columns': ['sepal_length_cm']})
+    assert out['status'] == 'success'
+    assert abs(float(out['data']['sepal_length_cm'].mean())) < 1e-9
+
+
+def test_classification_chain_metrics():
+    ctx = iris_ctx()
+    ctx['data'] = invoke('T02', ctx, {})['data']
+    split = invoke('T05', ctx, {'test_size': 0.3, 'random_state': 42})
+    assert split['status'] == 'success'
+    ctx.update(split['state'])
+    model = invoke('T08', ctx, {})
+    assert model['status'] == 'success'
+    ctx.update(model['state'])
+    metrics = invoke('T13', ctx, {'average': 'macro'})
+    assert metrics['status'] == 'success'
+    assert 0.0 <= metrics['metrics']['accuracy'] <= 1.0
+    assert 'precision' in metrics['metrics'] and 'recall' in metrics['metrics']
+
+
+def test_invalid_param_rejected():
+    ctx = iris_ctx()
+    out = invoke('T05', ctx, {'test_size': 1.5})
+    assert out['status'] == 'error'
+    assert '参数' in out['message']
+
+
+def test_unknown_tool_and_missing_input():
+    assert invoke('T99', {}, {})['status'] == 'error'
+    out = invoke('T08', {'data': iris_ctx()['data']}, {})
+    assert out['status'] == 'error'
+    assert 'train' in out['message']
+
+
+def test_cluster_and_silhouette():
+    ctx = iris_ctx()
+    ctx['data'] = invoke('T02', ctx, {})['data']
+    clustered = invoke('T15', ctx, {'n_clusters': 3, 'random_state': 42})
+    assert clustered['status'] == 'success'
+    ctx['data'] = clustered['state']['data']
+    ctx.update(clustered['state'])
+    silhouette = invoke('T18', ctx, {})
+    assert silhouette['status'] == 'success'
+    assert -1.0 <= silhouette['metrics']['silhouette'] <= 1.0
+
+
+def test_visualization_returns_figure(tmp_path):
+    ctx = iris_ctx()
+    out = invoke('T19', ctx, {'column': 'sepal_length_cm', 'bins': 15})
+    assert out['status'] == 'success'
+    assert out['figure'] and out['figure'].endswith('.png')

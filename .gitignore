@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+
+# 运行时状态（首次启动会自动重建）
+data/registry.db
+data/_tmp_*
+data/builtin_skip.json
+
+# 运行产物（可复现，不入库）
+outputs/runs/
+outputs/figs/
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

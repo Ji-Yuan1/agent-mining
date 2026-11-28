@@ -1,0 +1,104 @@
+"""聚类与聚类评估工具：K 均值、密度聚类、层次聚类与轮廓系数。"""
+from __future__ import annotations
+
+import pandas as pd
+from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans
+from sklearn.metrics import silhouette_score
+
+from ..tool_registry import Param, ToolSpec, result, tool
+from .common import feature_columns
+
+
+def _cluster_frame(ctx: dict, labels, label_col: str = 'cluster') -> pd.DataFrame:
+    df = ctx['data'].copy()
+    df[label_col] = labels
+    return df
+
+
+def _matrix(ctx: dict):
+    df = ctx['data']
+    target = ctx.get('target')
+    label = ctx.get('label_col')
+    cols = [c for c in feature_columns(df, target) if c != label]
+    return df[cols].to_numpy(), cols
+
+
+@tool(ToolSpec('T15', 'K 均值', 'cluster', '按距离把样本划分为 K 个簇，需指定簇数',
+               params=[Param('n_clusters', 'int', 3, '簇数', min=2, max=30),
+                       Param('init', 'choice', 'k-means++', '初始化方式', ['k-means++', 'random']),
+                       Param('random_state', 'int', 42, '随机种子')],
+               outputs=['labels'], task_types=['clustering'], priority='P0'))
+def kmeans(ctx: dict, n_clusters: int = 3, init: str = 'k-means++', random_state: int = 42) -> dict:
+    matrix, cols = _matrix(ctx)
+    model = KMeans(n_clusters=n_clusters, init=init, random_state=random_state, n_init=10)
+    labels = model.fit_predict(matrix)
+    df = _cluster_frame(ctx, labels)
+    counts = pd.Series(labels).value_counts().sort_index()
+    return result(
+        data=df.head(20),
+        metrics={'n_clusters': int(n_clusters), 'inertia': round(float(model.inertia_), 3),
+                 'sizes': {int(k): int(v) for k, v in counts.items()}, 'random_state': random_state},
+        state={'labels': pd.Series(labels, index=df.index), 'label_col': 'cluster', 'data': df},
+        message=f'K 均值把 {len(df)} 条样本分为 {n_clusters} 簇')
+
+
+@tool(ToolSpec('T16', '密度聚类', 'cluster', '按邻域密度聚类，可识别噪声点，无需指定簇数',
+               params=[Param('eps', 'float', 0.5, '邻域半径', min=0.01, max=10.0),
+                       Param('min_samples', 'int', 5, '核心点最小样本数', min=2, max=100)],
+               outputs=['labels'], task_types=['clustering'], priority='P1'))
+def dbscan(ctx: dict, eps: float = 0.5, min_samples: int = 5) -> dict:
+    matrix, _ = _matrix(ctx)
+    labels = DBSCAN(eps=eps, min_samples=min_samples).fit_predict(matrix)
+    df = _cluster_frame(ctx, labels)
+    n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
+    noise = int((labels == -1).sum())
+    level = 'warning' if n_clusters <= 1 else 'success'
+    return result(
+        status=level,
+        data=df.head(20),
+        metrics={'n_clusters': int(n_clusters), 'noise': noise, 'eps': eps, 'min_samples': min_samples},
+        state={'labels': pd.Series(labels, index=df.index), 'label_col': 'cluster', 'data': df},
+        message=(f'密度聚类得到 {n_clusters} 簇、噪声 {noise} 点' if n_clusters > 1
+                 else '密度聚类未能形成有效簇，建议调整邻域半径或改用 K 均值'))
+
+
+@tool(ToolSpec('T17', '层次聚类', 'cluster', '自底向上合并样本，可输出树状结构',
+               params=[Param('n_clusters', 'int', 3, '簇数', min=2, max=30),
+                       Param('linkage', 'choice', 'ward', '链接方式', ['ward', 'complete', 'average'])],
+               outputs=['labels'], task_types=['clustering'], priority='P1'))
+def agglomerative(ctx: dict, n_clusters: int = 3, linkage: str = 'ward') -> dict:
+    matrix, _ = _matrix(ctx)
+    model = AgglomerativeClustering(n_clusters=n_clusters, linkage=linkage)
+    labels = model.fit_predict(matrix)
+    df = _cluster_frame(ctx, labels)
+    counts = pd.Series(labels).value_counts().sort_index()
+    return result(data=df.head(20),
+                  metrics={'n_clusters': int(n_clusters),
+                           'sizes': {int(k): int(v) for k, v in counts.items()}},
+                  state={'labels': pd.Series(labels, index=df.index), 'label_col': 'cluster', 'data': df},
+                  message=f'层次聚类把 {len(df)} 条样本分为 {n_clusters} 簇')
+
+
+@tool(ToolSpec('T18', '轮廓系数', 'evaluate', '衡量簇内紧密度与簇间分离度，取值越高越好',
+               params=[Param('metric', 'choice', 'euclidean', '距离度量', ['euclidean', 'manhattan'])],
+               outputs=['metrics'], task_types=['clustering'], priority='P0'))
+def silhouette(ctx: dict, metric: str = 'euclidean') -> dict:
+    labels = ctx.get('labels')
+    if labels is None:
+        raise KeyError('labels')
+    df = ctx.get('data', ctx['data'])
+    target = ctx.get('target')
+    label = ctx.get('label_col')
+    cols = [c for c in feature_columns(df, target) if c != label]
+    matrix = df[cols].to_numpy()
+    unique = pd.unique(labels)
+    if len(unique) < 2:
+        raise ValueError('至少需要两个簇才能计算轮廓系数')
+    score = float(silhouette_score(matrix, labels, metric=metric))
+    per_cluster = {}
+    for value in unique:
+        mask = labels == value
+        per_cluster[int(value)] = int(mask.sum())
+    return result(data=pd.DataFrame({'簇': list(per_cluster.keys()), '样本数': list(per_cluster.values())}),
+                  metrics={'silhouette': round(score, 4), 'metric': metric},
+                  message=f'轮廓系数为 {score:.3f}，大于 0.5 说明簇结构清晰，低于 0.35 说明簇间重叠较多')

@@ -1,0 +1,145 @@
+"""流程编排：步骤栈执行、中间结果传递、流程持久化与运行记录。"""
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime
+from pathlib import Path
+
+from . import dataset_manager, tools  # noqa: F401  触发工具注册
+from .tool_registry import get_spec, invoke
+
+ROOT = Path(__file__).resolve().parent.parent
+RUN_DIR = ROOT / 'outputs' / 'runs'
+
+MODEL_TOOLS = {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'}
+
+
+class Pipeline:
+    """线性步骤栈：数据集 -> 预处理 -> 建模 -> 评估 -> 可视化。"""
+
+    def __init__(self, dataset_id: str, steps: list[dict] | None = None, note: str = ''):
+        self.dataset_id = dataset_id
+        self.steps = steps or []
+        self.note = note
+
+    def add_step(self, tool_id: str, params: dict | None = None) -> 'Pipeline':
+        get_spec(tool_id)
+        self.steps.append({'tool_id': tool_id, 'params': params or {}})
+        return self
+
+    def remove_step(self, index: int) -> 'Pipeline':
+        if 0 <= index < len(self.steps):
+            self.steps.pop(index)
+        return self
+
+    def validate(self) -> list[str]:
+        """前置校验：建模前必须有训练测试划分，评估前必须有预测结果。"""
+        problems = []
+        seen_split = False
+        seen_model = False
+        for index, step in enumerate(self.steps, start=1):
+            tool_id = step['tool_id']
+            if tool_id == 'T05':
+                seen_split = True
+            if tool_id in MODEL_TOOLS and not seen_split:
+                problems.append(f'第 {index} 步为分类模型，但其前缺少训练测试划分（T05）')
+            if tool_id in MODEL_TOOLS:
+                seen_model = True
+            if tool_id in ('T13', 'T14') and not seen_model:
+                problems.append(f'第 {index} 步为评估工具，但其前缺少分类模型')
+        return problems
+
+    def to_dict(self) -> dict:
+        return {'version': 1, 'dataset_id': self.dataset_id, 'steps': self.steps, 'note': self.note}
+
+    def save(self, path: str | Path) -> str:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding='utf-8')
+        return str(target)
+
+    @classmethod
+    def load(cls, path: str | Path) -> 'Pipeline':
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+        return cls(data['dataset_id'], data.get('steps', []), data.get('note', ''))
+
+    def run(self, save_record: bool = True) -> dict:
+        if not self.steps:
+            return {'status': 'error', 'message': '步骤链为空：请先加入至少一个工具步骤再执行',
+                    'trace': [], 'metrics': {}, 'figures': []}
+        problems = self.validate()
+        if problems:
+            return {'status': 'error', 'message': '；'.join(problems), 'trace': [], 'metrics': {}, 'figures': []}
+
+        df, meta = dataset_manager.get_dataset(self.dataset_id)
+        ctx = {'data': df, 'target': meta['target_col']}
+        trace: list[dict] = []
+        figures: list[str] = []
+        metrics: dict = {}
+
+        for index, step in enumerate(self.steps, start=1):
+            spec = get_spec(step['tool_id'])
+            started = time.perf_counter()
+            out = invoke(step['tool_id'], ctx, step.get('params'))
+            elapsed = round(time.perf_counter() - started, 3)
+            record = {
+                'step': index,
+                'tool_id': spec.tool_id,
+                'name': spec.name,
+                'category': spec.category,
+                'params': step.get('params', {}),
+                'status': out['status'],
+                'message': out['message'],
+                'metrics': out['metrics'],
+                'figure': out['figure'],
+                'seconds': elapsed,
+            }
+            trace.append(record)
+            if out['status'] == 'error':
+                return {'status': 'error', 'message': f'第 {index} 步失败：{out["message"]}',
+                        'trace': trace, 'metrics': metrics, 'figures': figures,
+                        'dataset': meta, 'failed_step': index}
+            metrics.update(out['metrics'])
+            if out['figure']:
+                figures.append(out['figure'])
+            if spec.category == 'preprocess' and out['data'] is not None:
+                ctx['data'] = out['data']
+            elif spec.category == 'cluster':
+                ctx['data'] = out['state'].get('data', ctx['data'])
+            ctx.update(out['state'])
+
+        state = ctx
+        summary = {
+            'status': 'success',
+            'trace': trace,
+            'metrics': metrics,
+            'figures': figures,
+            'dataset': meta,
+            'target': meta['target_col'],
+            'n_steps': len(self.steps),
+            'labels': state.get('labels'),
+            'pred': state.get('pred'),
+            'y_true': state.get('y_true'),
+            'data': state.get('data'),
+            'specs': {spec.tool_id: spec.name for spec in [get_spec(s['tool_id']) for s in self.steps]},
+        }
+        if save_record:
+            summary['run_id'] = self._write_record(summary)
+        return summary
+
+    def _write_record(self, summary: dict) -> str:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        run_id = datetime.now().strftime('run_%Y%m%d_%H%M%S_%f')[:-3]
+        record = {
+            'run_id': run_id,
+            'created_at': datetime.now().isoformat(timespec='seconds'),
+            'dataset': summary['dataset']['name'],
+            'dataset_id': self.dataset_id,
+            'steps': [{'tool_id': t['tool_id'], 'name': t['name'], 'params': t['params']} for t in summary['trace']],
+            'metrics': summary['metrics'],
+            'figures': summary['figures'],
+        }
+        path = RUN_DIR / f'{run_id}.json'
+        path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
+        return run_id

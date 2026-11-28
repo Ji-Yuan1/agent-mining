@@ -1,0 +1,144 @@
+"""执行编排与结果解释：串联解析、检索、选配与流程执行，用模板生成解释。"""
+from __future__ import annotations
+
+from .. import dataset_manager
+from ..pipeline import Pipeline
+from ..tool_registry import get_spec
+from . import intent as intent_parser
+from . import selector
+
+
+def run_task(text: str, dataset_id: str | None = None, save_record: bool = True) -> dict:
+    """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。"""
+    parsed = intent_parser.parse(text)
+    base = {'intent': parsed, 'describe': intent_parser.describe(parsed)}
+
+    if parsed['task_type'] == 'unknown':
+        hint = ('未能判断任务类型：这句话里没找到任务动作。可以说「用决策树分类，给出准确率」'
+                '「分成 3 类，看看每类长什么样」「画个散点图」这类带动作的说法；'
+                '动作词支持分类（分类、判别、预测、会不会…）、'
+                '聚类（聚类、分群、分成几类）、画图（散点图、直方图、热力图、画个图）。')
+        if dataset_id:
+            hint += '侧栏数据集已锁定，补上动作词即可直接执行。'
+        return {**base, 'status': 'need_clarification', 'question': hint}
+
+    if parsed['task_type'] == 'regression':
+        return {**base, 'status': 'unsupported',
+                'question': '当前工具集覆盖分类、聚类与可视化，暂不支持回归建模；可改为分类任务或先做聚类分析。'}
+
+    candidates = selector.score_datasets(parsed)
+
+    if dataset_id is None:
+        if 'dataset' in parsed['ambiguous'] or not candidates or candidates[0]['score'] <= 0.5:
+            return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
+                    'question': '请指明要分析的数据集，可使用内置数据集或先上传 CSV。'}
+        dataset_id = candidates[0]['dataset_id']
+
+    try:
+        _, meta = dataset_manager.get_dataset(dataset_id)
+    except (KeyError, FileNotFoundError) as exc:
+        return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
+                'question': f'数据集不可用：{exc}'}
+
+    plan = selector.build_plan(parsed, meta)
+    if not plan['supported']:
+        return {**base, 'status': 'unsupported', 'question': plan['reasons'][0]}
+
+    pipeline = Pipeline(dataset_id, plan['steps'], note=text)
+    result = pipeline.run(save_record=save_record)
+    specs = {spec.tool_id: spec.name for spec in [get_spec(s['tool_id']) for s in plan['steps']]}
+    explanation = explain(result, meta, parsed, plan)
+
+    return {
+        **base,
+        'status': result['status'],
+        'dataset': meta,
+        'candidates': candidates[:5],
+        'plan': plan,
+        'plan_desc': selector.describe_plan(plan, specs),
+        'trace': result['trace'],
+        'metrics': result['metrics'],
+        'figures': result['figures'],
+        'explanation': explanation,
+        'run_id': result.get('run_id', ''),
+        'result': result,
+    }
+
+
+def _algo_name(trace: list[dict]) -> str:
+    for item in trace:
+        if item['category'] == 'classify':
+            return item['name']
+    return '分类器'
+
+
+def explain(result: dict, meta: dict, parsed: dict, plan: dict) -> list[str]:
+    """按真实指标与预置阈值生成解释，不由模型生成结论。"""
+    lines: list[str] = []
+    if result['status'] == 'error':
+        failed = next((t for t in result['trace'] if t['status'] == 'error'), None)
+        step = failed['name'] if failed else '未知步骤'
+        lines.append(f'执行在第 {result.get("failed_step", "?")} 步「{step}」中断：{result["message"]}')
+        lines.append('建议检查数据字段与步骤顺序，或改用该步骤的替代工具后重试。')
+        return lines
+
+    metrics = result['metrics']
+    task = parsed['task_type']
+    algo = _algo_name(result['trace'])
+
+    if task == 'visualize':
+        chart = result['trace'][0]['name'] if result['trace'] else '图表'
+        lines.append(f'在数据集「{meta["name"]}」上输出 {len(result.get("figures", []))} 张{chart}。')
+        lines.append('说明：该任务只做绘图，不涉及建模与指标评估；需要建模请说明分类或聚类。')
+        return lines
+
+    lines.append(f'在数据集「{meta["name"]}」上按 {len(plan["steps"])} 步流程完成 {algo} 分析。')
+
+    if task == 'classification' and 'accuracy' in metrics:
+        acc = metrics['accuracy']
+        precision = metrics['precision']
+        recall = metrics['recall']
+        n_test = metrics.get('n_test', metrics.get('n_samples', 0))
+        lines.append(
+            f'测试集 {n_test} 条样本，准确率 {acc:.2%}，精确率 {precision:.2%}，召回率 {recall:.2%}，F1 为 {metrics["f1"]:.2%}。')
+        if acc >= 0.9:
+            lines.append('准确率超过 0.9，说明该类别的特征区分度较好，当前流程可作为基线。')
+        elif acc >= 0.75:
+            lines.append('准确率处于中等水平，若需提升可增加特征或更换模型，不建议直接下结论。')
+        else:
+            lines.append('准确率偏低，可能是特征不足、类别重叠或参数不合适，建议先做特征相关性分析。')
+        gap = precision - recall
+        if gap > 0.05:
+            lines.append('精确率明显高于召回率，模型偏保守，可能漏检部分正类样本。')
+        elif -gap > 0.05:
+            lines.append('召回率高于精确率，误报相对较多，需结合业务判断哪类错误代价更高。')
+        if n_test and n_test < 50:
+            lines.append(f'测试集仅 {n_test} 条，指标波动较大，宜作为流程验证而非最终评估。')
+        if not parsed.get('standardize') and algo in ('K 近邻', '支持向量机', '逻辑回归'):
+            lines.append('该模型对特征尺度敏感，本次未做标准化，指标可能偏低于标准化后的结果。')
+
+    if task == 'clustering' and 'silhouette' in metrics:
+        score = metrics['silhouette']
+        clusters = metrics.get('n_clusters', '若干')
+        sizes = metrics.get('sizes')
+        lines.append(f'聚类得到 {clusters} 个簇，轮廓系数 {score:.3f}。')
+        if score >= 0.5:
+            lines.append('轮廓系数大于 0.5，簇内紧密度与簇间分离度都较好。')
+        elif score >= 0.35:
+            lines.append('轮廓系数处于中等水平，簇之间存在一定重叠，可尝试调整簇数或先降维。')
+        else:
+            lines.append('轮廓系数低于 0.35，当前簇结构较弱，建议改换簇数、改用密度聚类或先做特征筛选。')
+        if isinstance(sizes, dict) and sizes:
+            smallest = min(sizes.values())
+            largest = max(sizes.values())
+            if smallest == 0:
+                lines.append('存在空簇，簇数可能设置过多。')
+            elif largest / max(sum(sizes.values()), 1) > 0.7:
+                lines.append('存在占比超过七成的大簇，说明样本在该尺度下区分度不足。')
+        if 'explained_variance' in metrics:
+            lines.append(f'降维保留的累计方差贡献率为 {metrics["explained_variance"]:.2%}。')
+
+    if result.get('figures'):
+        lines.append(f'本次生成 {len(result["figures"])} 张图表，可在结果区查看。')
+    lines.append('说明：以上结论基于单次运行与默认参数，未做调参与交叉验证，用于验证流程而非替代人工判断。')
+    return lines
