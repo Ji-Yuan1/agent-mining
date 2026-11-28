@@ -127,6 +127,17 @@ def coerce_params(spec: ToolSpec, params: dict | None) -> dict:
     return casted
 
 
+def _readable_error(exc: Exception) -> str:
+    """把常见底层异常翻译成白话；未匹配的保持原文，避免掩盖真实信息。"""
+    text = str(exc)
+    if 'Unknown label type' in text:
+        return ('数据集的目标列是连续数值（如房价、评分），没有类别标签，无法训练分类器；'
+                '请改用聚类分组或画图工具，或上传带类别标签的数据')
+    if 'could not convert string' in text or 'could not convert string to float' in text:
+        return '数据中存在文字列没有转成数字，请先执行「类别编码 T04」再训练模型'
+    return text
+
+
 def invoke(tool_id: str, ctx: dict, params: dict | None = None) -> dict:
     """调用工具：成功与失败返回同一结构，异常转换为可读提示。"""
     _ensure_loaded()
@@ -142,7 +153,7 @@ def invoke(tool_id: str, ctx: dict, params: dict | None = None) -> dict:
     except KeyError as exc:
         return result('error', message=f'输入缺少必要数据：{exc}')
     except Exception as exc:  # 工具内部异常统一转可读提示
-        return result('error', message=f'{spec.name}执行失败：{exc}')
+        return result('error', message=f'{spec.name}执行失败：{_readable_error(exc)}')
     if not isinstance(out, dict):
         return result('error', message=f'{spec.name}返回结构不符合契约')
     merged = result('success', out.get('data'), out.get('figure'), out.get('metrics'),

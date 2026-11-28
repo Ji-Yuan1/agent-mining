@@ -103,6 +103,21 @@ def build_plan(intent: dict, meta: dict) -> dict:
         reasons.append(why)
 
     if task == 'classification':
+        # 前置校验：分类需要离散类别标签，目标列是连续数值（如房价）时直接说明并给替代建议，
+        # 而不是让分类器在执行阶段抛底层异常
+        target = meta.get('target_col')
+        try:
+            target_series = dataset_manager.get_dataset(meta['dataset_id'])[0][target]
+            continuous = (pd.api.types.is_float_dtype(target_series)
+                          and target_series.nunique(dropna=True) > 20)
+        except Exception:
+            continuous = False
+        if continuous:
+            return {'steps': [], 'reasons': [
+                f'数据集「{meta.get("name")}」的目标列「{target}」是连续数值（如房价、评分），'
+                '没有类别标签，无法直接做分类任务。可以改用「聚类分组」让数据自动分组，'
+                '或用「画图看数据」先分析分布；如果确实需要分类，请先把目标列分成几个档（如 低/中/高）再上传'],
+                'supported': False}
         steps.append({'tool_id': 'T05', 'params': {'test_size': 0.3, 'random_state': 42, 'stratify': True}})
         reasons.append('分类任务先划分训练集与测试集，固定随机种子保证可复现')
         chosen = algo if algo in {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'} else 'T08'

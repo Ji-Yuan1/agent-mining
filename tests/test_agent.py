@@ -59,3 +59,11 @@ def test_selection_is_deterministic():
     assert first['dataset']['dataset_id'] == second['dataset']['dataset_id']
     assert first['plan']['steps'] == second['plan']['steps']
     assert first['metrics']['accuracy'] == second['metrics']['accuracy']
+
+
+def test_forced_classification_on_housing_is_unsupported_with_advice():
+    res = executor.run_task('对加州房价数据做分类，给出准确率',
+                            dataset_id='california_housing', save_record=False)
+    assert res['status'] == 'unsupported'
+    assert '连续数值' in res['question']
+    assert '聚类' in res['question']

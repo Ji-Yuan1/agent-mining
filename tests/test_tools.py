@@ -80,3 +80,16 @@ def test_visualization_returns_figure(tmp_path):
     out = invoke('T19', ctx, {'column': 'sepal_length_cm', 'bins': 15})
     assert out['status'] == 'success'
     assert out['figure'] and out['figure'].endswith('.png')
+
+
+def test_continuous_target_gives_readable_error():
+    dataset_manager.ensure_builtin()
+    df, meta = dataset_manager.get_dataset('california_housing')
+    ctx = {'data': df, 'target': meta['target_col']}
+    split = invoke('T05', ctx, {'test_size': 0.3, 'random_state': 42})
+    assert split['status'] == 'success'
+    ctx.update(split['state'])
+    out = invoke('T08', ctx, {})
+    assert out['status'] == 'error'
+    assert '连续数值' in out['message']
+    assert 'Unknown label type' not in out['message']
