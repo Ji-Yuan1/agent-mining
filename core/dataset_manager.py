@@ -87,12 +87,14 @@ def _slug(text: str) -> str:
 
 
 def _clean_columns(columns) -> list[str]:
+    """规范化列名：保留中文，括号、空格与标点转下划线，避免解析时产生非法标识。"""
     out = []
     for col in columns:
         name = str(col).strip()
         name = name.replace(' (cm)', '_cm').replace('(', '_').replace(')', '')
         name = re.sub(r'\s+', '_', name)
-        name = re.sub(r'[^0-9A-Za-z_]+', '_', name).strip('_')
+        # 汉字、字母、数字与下划线保留，其余字符折叠成下划线（中文列名不再被抹成 col）
+        name = re.sub(r'[^\w\u4e00-\u9fa5]+', '_', name).strip('_')
         out.append(name or 'col')
     # 去重，保持顺序
     seen: dict[str, int] = {}
