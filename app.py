@@ -12,15 +12,67 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import dataset_manager
-from core.agent import executor, llm
+from core.agent import executor, llm, selector
 from core.pipeline import Pipeline
 from core.tool_registry import get_spec, list_tools
 
 st.set_page_config(page_title='数据挖掘自动化工具', layout='wide')
 
-CATEGORY_LABEL = {'全部': None, '预处理': 'preprocess', '分类': 'classify',
-                  '聚类': 'cluster', '评估': 'evaluate', '可视化': 'visualize'}
+CATEGORY_OPTIONS = {'全部工具': None, '① 准备数据（清洗与转换）': 'preprocess', '② 训练分类模型': 'classify',
+                    '③ 聚类分组': 'cluster', '④ 评估效果': 'evaluate', '⑤ 画图看数据': 'visualize'}
 TASK_LABEL = {'classification': '分类', 'clustering': '聚类', 'regression': '回归'}
+
+# UI 层白话字典：只影响显示，不改变提交给核心层的任何取值
+CHOICE_LABELS = {
+    'mean': '均值 mean（平均数，最常用）', 'median': '中位数 median（受极端值影响小）',
+    'mode': '众数 mode（出现次数最多的值）', 'constant': '固定常数 constant（自己指定一个数）',
+    'label': '标签编码 label（文字→编号）', 'onehot': '独热编码 onehot（每个类别一列 0/1）',
+    'train': '训练集 train', 'test': '测试集 test',
+    'classification': '分类', 'clustering': '聚类', 'regression': '回归',
+    'gini': '基尼 gini（默认，更快）', 'entropy': '信息熵 entropy',
+    'macro': '宏平均 macro（各类别一视同仁，推荐）', 'weighted': '加权平均 weighted（按类别样本量加权）',
+    'micro': '微平均 micro（合并所有预测统计）', 'matrix': '数值矩阵 matrix', 'figure': '图片 figure',
+    'minkowski': '闵可夫斯基 minkowski（默认）', 'euclidean': '欧氏距离 euclidean（直线距离）',
+    'manhattan': '曼哈顿距离 manhattan（街区距离）',
+    'rbf': '径向基 rbf（默认，适用面广）', 'linear': '线性 linear', 'poly': '多项式 poly',
+    'ward': 'ward（方差最小化，默认）', 'complete': 'complete（最长距离）', 'average': 'average（平均距离）',
+    'pearson': '皮尔逊 pearson（线性相关）', 'spearman': '斯皮尔曼 spearman（单调相关）',
+}
+METRIC_LABELS = {
+    'accuracy': '准确率 accuracy（预测对的比例）', 'precision': '精确率 precision（报"是"里真是"是"的比例）',
+    'recall': '召回率 recall（真是"是"被找出来的比例）', 'f1': 'F1 分数（精确率与召回率的综合）',
+    'train_rows': '训练集行数', 'test_rows': '测试集行数', 'n_train': '训练集样本数', 'n_test': '测试集样本数',
+    'stratified': '分层划分（保持类别比例）', 'algorithm': '使用算法', 'n_samples': '样本数',
+    'n_features': '特征列数', 'n_clusters': '簇数量', 'silhouette': '轮廓系数（-1~1，越大分组越清晰）',
+    'components': '降维后维度', 'explained_variance': '累计方差保留率', 'sizes': '各簇样本数',
+    'classes': '类别列表', 'normalized': '是否按比例归一',
+}
+TOOL_PLAIN = {
+    'T01': '数据里有空白格子（缺失值）时先补上，否则很多模型会直接报错。',
+    'T02': '把各列拉到同一量级，避免"数值大的列说了算"；K近邻、SVM、聚类前建议做。',
+    'T03': '把数值压缩到 0~1 区间，适合对数值范围敏感的场景。',
+    'T04': '把文字类型的列（如"男/女"）转换成数字，模型才能读懂。',
+    'T05': '把数据分成两份：一份用来训练模型，一份留着"考试"检验效果。',
+    'T06': '特征列太多时合并成少数几列，方便分析和画图。',
+    'T07': '看新样本周围最近的 K 个邻居投票决定类别，直观但数据量大时慢。',
+    'T08': '基于概率的经典分类器，训练快，小数据也能用。',
+    'T09': '像流程图一样做一连串判断，规则直观可解释。',
+    'T10': '多棵决策树投票表决，比单棵树更稳更准，不容易过拟合。',
+    'T11': '寻找不同类别之间最宽的"分界线"，适合中小数据。',
+    'T12': '经典的线性分类器，直接输出属于某类的概率。',
+    'T13': '算出准确率、精确率、召回率、F1，回答"模型到底好不好"。',
+    'T14': '用表格展示哪些类分对了、哪些类被误判成了什么。',
+    'T15': '自动把样本分成 K 组，组内相似、组间不同，最常用的聚类方法。',
+    'T16': '按密度找组，能发现任意形状的组并自动识别离群点。',
+    'T17': '一层层合并或拆分样本，形成树状的分组结构。',
+    'T18': '给聚类效果打分（-1~1），越接近 1 说明组内紧凑、组间分离。',
+    'T19': '看一个数值列的分布形态，比如成绩集中在哪个分数段。',
+    'T20': '看中位数、四分位与异常值，一眼发现离谱的数据点。',
+    'T21': '看两个数值列之间有没有关系（正相关/负相关/无关）。',
+    'T22': '一张图看所有数值列两两之间的相关程度，颜色越深关系越强。',
+    'T23': '把聚类分组结果画成散点图，直观查看每一组。',
+    'T24': '把混淆矩阵画成图，颜色越深代表该组合的样本越多。',
+}
 
 
 def boot() -> None:
@@ -57,8 +109,10 @@ def render_result(result: dict, key: str) -> None:
     metrics = result.get('metrics', {})
     if metrics:
         st.markdown('**指标**')
-        rows = [{'指标': k, '数值': _fmt(v)} for k, v in metrics.items()]
+        rows = [{'指标': METRIC_LABELS.get(k, k), '数值': _fmt(v)} for k, v in metrics.items()]
         st.dataframe(pd.DataFrame(rows), hide_index=True)
+        st.caption('怎么看：准确率/精确率/召回率/F1 越高越好，四个都要一起看；'
+                   '聚类任务看轮廓系数，越接近 1 分组越清晰。')
     data = result.get('data')
     if isinstance(data, pd.DataFrame) and not data.empty:
         st.markdown('**数据预览**')
@@ -82,6 +136,9 @@ boot()
 st.title('基于智能体的数据挖掘自动化工具')
 st.caption('自动化逻辑内建：意图解析、数据集检索、工具选配、执行与解释都在本地完成，断网可运行；'
            '勾选「用大模型解析这句话」时才会调用在线接口，失败自动回退本地规则。')
+st.info('🚀 **三步上手**：① 在左侧选一个数据集 → ② 选工作模式：不熟悉数据挖掘就用「自然语言」，'
+        '说一句话自动完成全部流程；熟悉后可用「手动流程」自己编排每个工具 → ③ 点执行，在下方结果区看指标与图表。'
+        '手动模式下不知道怎么选工具时，点右侧「一键填入推荐流程」即可自动生成完整步骤。')
 
 items = dataset_manager.list_datasets()
 if not items:
@@ -145,7 +202,8 @@ with st.sidebar:
                             f"已入库并切换到：{record['name']}（{record['task_type']}）")
                         st.rerun()
     st.divider()
-    mode = st.radio('工作模式', ['手动流程', '自然语言'])
+    mode = st.radio('工作模式', ['手动流程', '自然语言'], help='新手推荐「自然语言」：说一句话自动完成；'
+                                                             '「手动流程」可以自己挑选和编排每个工具。')
     st.caption(f"当前目标列：{meta['target_col']}；来源：{'内置' if meta['source'] == 'builtin' else '上传'}")
 
 df, _ = dataset_manager.get_dataset(dataset_id)
@@ -154,40 +212,50 @@ if mode == '手动流程':
     left, right = st.columns([1, 1.2])
     with left:
         st.subheader('选择工具')
-        category = st.selectbox('工具类别', list(CATEGORY_LABEL.keys()))
-        tools = list_tools(CATEGORY_LABEL[category])
-        tool_name = st.selectbox('工具', [f'{t.tool_id} {t.name}' for t in tools] if tools else ['无'])
+        st.caption('顺序建议：先「① 准备数据」→ 再「② 训练模型」或「③ 聚类」→ 接着「④ 评估」→ 最后「⑤ 画图」。'
+                   '不知道怎么选？直接点右侧「一键填入推荐流程」。')
+        category = st.selectbox('工具类别（按流程顺序排列）', list(CATEGORY_OPTIONS.keys()))
+        tools = list_tools(CATEGORY_OPTIONS[category])
+        tool_name = st.selectbox('具体工具', [f'{t.tool_id} {t.name}' for t in tools] if tools else ['无'],
+                                 help='选中工具后，下方有白话说明与参数；选好点「加入步骤」加到右侧步骤链。')
         if tools:
             spec = next(t for t in tools if f'{t.tool_id} {t.name}' == tool_name)
-            st.caption(spec.description)
+            st.caption(f'**工具说明**：{spec.description}')
+            if spec.tool_id in TOOL_PLAIN:
+                st.caption(f'**什么时候用**：{TOOL_PLAIN[spec.tool_id]}')
             params = {}
             for param in spec.params:
                 key = f'param_{spec.tool_id}_{param.name}'
+                param_help = f'对应参数名 `{param.name}`（英文）· 默认值 {param.default}'
                 if param.type == 'int':
                     params[param.name] = st.number_input(param.desc or param.name, min_value=int(param.min or 1),
                                                          max_value=int(param.max or 1000),
-                                                         value=int(param.default or 1), key=key)
+                                                         value=int(param.default or 1), key=key, help=param_help)
                 elif param.type == 'float':
                     params[param.name] = st.number_input(param.desc or param.name, min_value=float(param.min or 0.0),
                                                          max_value=float(param.max or 100.0),
-                                                         value=float(param.default or 0.0), key=key)
+                                                         value=float(param.default or 0.0), key=key, help=param_help)
                 elif param.type == 'bool':
-                    params[param.name] = st.checkbox(param.desc or param.name, value=bool(param.default), key=key)
+                    params[param.name] = st.checkbox(param.desc or param.name, value=bool(param.default),
+                                                     key=key, help=param_help)
                 elif param.type == 'choice':
                     default_index = param.choices.index(param.default) if param.default in param.choices else 0
                     params[param.name] = st.selectbox(param.desc or param.name, param.choices,
-                                                      index=default_index, key=key)
+                                                      index=default_index, key=key,
+                                                      format_func=lambda v: CHOICE_LABELS.get(v, v),
+                                                      help=param_help)
                 elif param.type == 'columns':
                     numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
                     picked_cols = st.multiselect(param.desc or param.name, numeric,
-                                                 default=None, key=key)
+                                                 default=None, key=key,
+                                                 help='选择参与处理的数值列，留空表示全部')
                     params[param.name] = picked_cols or None
                 else:
                     params[param.name] = st.text_input(
-                        param.desc or param.name, value=str(param.default or ''), key=key)
+                        param.desc or param.name, value=str(param.default or ''), key=key, help=param_help)
             if st.button('加入步骤'):
                 st.session_state['steps'].append({'tool_id': spec.tool_id, 'params': params})
-                st.success(f'已加入 {spec.name}')
+                st.success(f'已加入 {spec.name}（{spec.tool_id}）')
         st.divider()
         st.subheader('流程文件')
         flow_path = st.text_input('保存路径', value='outputs/flow.json')
@@ -208,36 +276,63 @@ if mode == '手动流程':
             for index, step in enumerate(steps, start=1):
                 spec = get_spec(step['tool_id'])
                 rows.append({'序号': index, '工具': f'{spec.tool_id} {spec.name}',
+                             '这一步做什么': TOOL_PLAIN.get(spec.tool_id, ''),
                              '参数': json.dumps(step['params'], ensure_ascii=False)})
             st.dataframe(pd.DataFrame(rows), hide_index=True)
         else:
-            st.info('尚未添加步骤。建议顺序：预处理 → 训练测试划分 → 分类/聚类 → 评估 → 可视化。')
-        col_a, col_b, col_c = st.columns(3)
-        if not steps:
-            st.caption('步骤链为空时执行不会有任何输出，请先在左侧把工具「加入步骤」。')
+            st.info('步骤链为空。不知道从哪开始？点下方「一键填入推荐流程」，'
+                    '系统会按当前数据集自动生成"准备数据 → 训练模型 → 评估"的完整步骤；'
+                    '也可以在左侧逐个挑选工具「加入步骤」。')
+        col_rec, col_a, col_b, col_c = st.columns(4)
+        if col_rec.button('一键填入推荐流程', help='按当前数据集的任务类型，自动生成完整推荐步骤链'):
+            intent = {'task_type': meta['task_type'], 'algorithm': None, 'datasets': [],
+                      'n_clusters': None, 'n_components': None, 'chart': None}
+            plan = selector.build_plan(intent, meta)
+            if plan['supported']:
+                st.session_state['steps'] = [{'tool_id': s['tool_id'], 'params': dict(s['params'])}
+                                             for s in plan['steps']]
+                st.session_state['plan_reasons'] = plan['reasons']
+                st.session_state['manual_result'] = None
+                st.rerun()
+            else:
+                st.session_state['plan_reasons'] = plan['reasons']
+                st.warning(plan['reasons'][0] + '。可以改用聚类或画图工具分析这份数据。')
         if col_a.button('删除最后一步', disabled=not steps) and steps:
             steps.pop()
             st.rerun()
         if col_b.button('清空步骤', disabled=not steps):
             st.session_state['steps'] = []
+            st.session_state['plan_reasons'] = None
             st.rerun()
         if col_c.button('执行流程', type='primary', disabled=not steps):
             pipe = Pipeline(dataset_id, steps)
             st.session_state['manual_result'] = pipe.run()
+        reasons = st.session_state.get('plan_reasons')
+        if reasons:
+            with st.expander('推荐流程的理由（每一步为什么这么排）', expanded=False):
+                for r in reasons:
+                    st.write(f'- {r}')
         render_result(st.session_state['manual_result'], 'manual')
 
 else:
-    st.subheader('用一句话描述任务')
+    st.subheader('用一句话描述任务（新手推荐 🌱）')
+    st.caption('不用挑工具：直接说你想做什么，智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释结果」。'
+               '选一句示例直接执行，也可以换成自己的说法。')
     examples = [
         '对鸢尾花数据集，用朴素贝叶斯进行分类，并给出分类结果的精确率和召回率',
         '把鸢尾花分成 3 类，看看每一类长什么样',
         '手写数字降成两维再聚类，画出来',
         '乳腺癌数据用决策树分类，给出混淆矩阵',
+        '帮我看下红酒数据里各个特征之间有没有关系',
+        '用红酒数据训练一个随机森林模型，看看准确率怎么样',
     ]
-    picked = st.selectbox('示例语句', ['（自定义）'] + examples)
+    picked = st.selectbox('示例语句', ['（自定义）'] + examples,
+                          help='选中即自动填入下方输入框；换成「（自定义）」可以自己写。')
     default_text = '' if picked == '（自定义）' else picked
-    text = st.text_area('任务描述', value=default_text, height=90)
-    force_dataset = st.checkbox('强制使用侧栏选中的数据集', value=False)
+    text = st.text_area('任务描述', value=default_text, height=90,
+                        help='一句话说清：用哪个数据集、做什么（分类/聚类/画图）、想要什么结果（指标或图）。')
+    force_dataset = st.checkbox('强制使用侧栏选中的数据集', value=False,
+                                help='勾选后忽略你话里提到的数据集，直接用左侧选中的这份。')
 
     llm_ready = llm.available()
     use_llm = st.checkbox('用大模型解析这句话', value=llm_ready,
