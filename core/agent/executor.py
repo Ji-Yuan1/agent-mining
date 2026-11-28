@@ -9,6 +9,17 @@ from . import llm
 from . import selector
 
 
+def _dataset_by_name(text: str) -> str | None:
+    """内置词典只认固定名称，这里再按注册表里的数据集名做一次直白匹配（含上传的数据集）。"""
+    lowered = (text or '').lower()
+    hit, hit_len = None, 0
+    for item in dataset_manager.list_datasets():
+        name = (item['name'] or '').strip().lower()
+        if len(name) >= 2 and name in lowered and len(name) > hit_len:
+            hit, hit_len = item['dataset_id'], len(name)
+    return hit
+
+
 def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
              use_llm: bool = False) -> dict:
     """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。
@@ -43,10 +54,15 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
     candidates = selector.score_datasets(parsed)
 
     if dataset_id is None:
-        if 'dataset' in parsed['ambiguous'] or not candidates or candidates[0]['score'] <= 0.5:
+        # 语句里直接点名了某个已入库数据集（例如上传后起的中文名）时优先采用，避免多余的追问
+        named = _dataset_by_name(text)
+        if named:
+            dataset_id = named
+        elif 'dataset' in parsed['ambiguous'] or not candidates or candidates[0]['score'] <= 0.5:
             return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
                     'question': '请指明要分析的数据集，可使用内置数据集或先上传 CSV。'}
-        dataset_id = candidates[0]['dataset_id']
+        else:
+            dataset_id = candidates[0]['dataset_id']
 
     try:
         _, meta = dataset_manager.get_dataset(dataset_id)

@@ -303,3 +303,17 @@ def delete_dataset(dataset_id: str) -> bool:
     with connection() as conn:
         conn.execute('DELETE FROM datasets WHERE dataset_id = ?', (dataset_id,))
     return True
+
+
+def rename_dataset(dataset_id: str, new_name: str) -> dict:
+    """修改数据集显示名称，标识与文件不变，返回更新后的记录。"""
+    meta = find_dataset(dataset_id)
+    if meta is None:
+        raise KeyError(f'数据集不存在：{dataset_id}')
+    name = (new_name or '').strip()
+    if not name:
+        raise ValueError('数据集名称不能为空')
+    with connection() as conn:
+        conn.execute('UPDATE datasets SET name = ? WHERE dataset_id = ?', (name, dataset_id))
+    meta['name'] = name
+    return meta

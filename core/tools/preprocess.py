@@ -15,7 +15,7 @@ from .common import feature_columns, numeric_columns
     params=[
         Param('method', 'choice', 'mean', '填充方式', ['mean', 'median', 'mode', 'constant']),
         Param('constant_value', 'float', 0.0, '常数填充值，仅 method=constant 时生效'),
-        Param('columns', 'columns', None, '参与填充的列，留空表示存在缺失的全部列'),
+        Param('columns', 'columns', None, '参与填充的列，留空表示存在缺失的全部列', kind='any'),
     ],
     outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def fill_missing(ctx: dict, method: str = 'mean', constant_value: float = 0.0,
@@ -91,7 +91,7 @@ def normalize(ctx: dict, low: float = 0.0, high: float = 1.0, columns: list | No
     'T04', '类别编码', 'preprocess', '把文本类别列转换为数值，支持标签编码与独热编码',
     params=[
         Param('method', 'choice', 'label', '编码方式', ['label', 'onehot']),
-        Param('columns', 'columns', None, '参与编码的列，留空表示全部文本列（不含目标列）'),
+        Param('columns', 'columns', None, '参与编码的列，留空表示全部文本列（不含目标列）', kind='text'),
     ],
     outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def encode_categorical(ctx: dict, method: str = 'label', columns: list | None = None) -> dict:

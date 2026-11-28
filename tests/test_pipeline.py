@@ -57,3 +57,19 @@ def test_preprocess_after_split_raises_warning():
     no_scale = Pipeline('wine').add_step('T05').add_step('T11').add_step('T13').run(save_record=False)
     assert late['metrics']['accuracy'] == no_scale['metrics']['accuracy']
     assert late['metrics']['accuracy'] != ok['metrics']['accuracy']
+
+
+def test_cluster_after_split_raises_warning():
+    """划分之后聚类会用全量样本，需提示而不是让用户误以为用了训练集。"""
+    dataset_manager.ensure_builtin()
+    out = Pipeline('iris').add_step('T05').add_step('T02').add_step('T15').add_step('T18').run(save_record=False)
+    assert out['status'] == 'success'
+    warnings = out['warnings']
+    assert any('全部样本' in text for text in warnings)
+    assert any('只作用于完整数据' in text for text in warnings)
+
+
+def test_cluster_only_flow_has_no_order_warning():
+    dataset_manager.ensure_builtin()
+    out = Pipeline('iris').add_step('T02').add_step('T15').add_step('T18').run(save_record=False)
+    assert out['warnings'] == []

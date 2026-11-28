@@ -16,6 +16,8 @@ class Param:
     choices: list = field(default_factory=list)
     min: float | None = None
     max: float | None = None
+    # columns 参数的候选列范围：numeric 数值列 / text 文本列 / any 全部列，供界面按语义给出候选
+    kind: str = 'numeric'
 
 
 @dataclass

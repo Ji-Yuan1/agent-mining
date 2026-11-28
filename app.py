@@ -101,7 +101,7 @@ def _fmt(value) -> str:
 
 
 def render_result(result: dict, key: str) -> None:
-    """统一渲染运行结果：状态提示、指标表、图表与执行轨迹。"""
+    """统一渲染运行结果：状态提示、指标表、图表与执行轨迹，并提供结果下载。"""
     if not result:
         return
     if result['status'] != 'success':
@@ -112,15 +112,24 @@ def render_result(result: dict, key: str) -> None:
     if metrics:
         st.markdown('**指标**')
         rows = [{'指标': METRIC_LABELS.get(k, k), '数值': _fmt(v)} for k, v in metrics.items()]
-        st.dataframe(pd.DataFrame(rows), hide_index=True)
+        frame = pd.DataFrame(rows)
+        st.dataframe(frame, hide_index=True)
         st.caption('怎么看：准确率/精确率/召回率/F1 越高越好，四个都要一起看；'
                    '聚类任务看轮廓系数，越接近 1 分组越清晰。')
+        st.download_button('下载指标 CSV', frame.to_csv(index=False).encode('utf-8-sig'),
+                           file_name='指标.csv', mime='text/csv', key=f'{key}_metrics_csv')
     data = result.get('data')
     if isinstance(data, pd.DataFrame) and not data.empty:
         st.markdown('**数据预览**')
         st.dataframe(data.head(10))
-    for path in result.get('figures', []):
+        st.download_button('下载数据预览 CSV', data.to_csv(index=False).encode('utf-8-sig'),
+                           file_name='数据预览.csv', mime='text/csv', key=f'{key}_data_csv')
+    for index, path in enumerate(result.get('figures', [])):
         render_figure(path)
+        if path and Path(path).exists():
+            st.download_button(f'下载图 {index + 1}', Path(path).read_bytes(),
+                               file_name=Path(path).name, mime='image/png',
+                               key=f'{key}_fig_{index}')
     trace = result.get('trace')
     if trace:
         st.markdown('**执行轨迹**')
@@ -130,7 +139,17 @@ def render_result(result: dict, key: str) -> None:
              '状态': t['status'], '耗时(秒)': t['seconds'], '说明': t['message']}
             for t in trace
         ]
-        st.dataframe(pd.DataFrame(rows), hide_index=True)
+        frame = pd.DataFrame(rows)
+        st.dataframe(frame, hide_index=True)
+        st.download_button('下载执行轨迹 CSV', frame.to_csv(index=False).encode('utf-8-sig'),
+                           file_name='执行轨迹.csv', mime='text/csv', key=f'{key}_trace_csv')
+    run_id = result.get('run_id')
+    if run_id:
+        record = Path(__file__).resolve().parent / 'outputs' / 'runs' / f'{run_id}.json'
+        if record.exists():
+            st.download_button('下载运行记录 JSON', record.read_bytes(),
+                               file_name=f'{run_id}.json', mime='application/json',
+                               key=f'{key}_run_json')
 
 
 boot()
@@ -158,6 +177,9 @@ labels = {label_of(item): item for item in items}
 # 入库后的自动切换与提示：必须在 selectbox 实例化之前写入 widget 状态，
 # 否则 Streamlit 会抛 "cannot be set after the widget is instantiated"
 pending_label = st.session_state.pop('pending_dataset_label', None)
+if st.session_state.pop('reset_dataset_label', False):
+    # 删除数据集后旧的下拉值已失效，必须在 selectbox 实例化之前清掉
+    st.session_state.pop('dataset_label', None)
 if pending_label and pending_label in labels:
     st.session_state['dataset_label'] = pending_label
 flash_message = st.session_state.pop('flash_message', None)
@@ -203,6 +225,38 @@ with st.sidebar:
                         st.session_state['flash_message'] = (
                             f"已入库并切换到：{record['name']}（{record['task_type']}）")
                         st.rerun()
+    with st.expander('管理数据集'):
+        uploads = [item for item in items if item['source'] == 'upload']
+        st.caption(f'内置数据集 {len(items) - len(uploads)} 份（只读，不可删除），上传数据集 {len(uploads)} 份。')
+        if not uploads:
+            st.caption('还没有上传的数据集。上传并入库后可以在这里重命名或删除。')
+        else:
+            pick = st.selectbox('选择上传数据集', [label_of(item) for item in uploads], key='manage_pick')
+            record = next(item for item in uploads if label_of(item) == pick)
+            new_name = st.text_input('重命名为', value=record['name'],
+                                     key=f"rename_{record['dataset_id']}")
+            col_r, col_d = st.columns(2)
+            if col_r.button('重命名'):
+                try:
+                    dataset_manager.rename_dataset(record['dataset_id'], new_name)
+                except (KeyError, ValueError) as exc:
+                    st.warning(f'重命名失败：{exc}')
+                else:
+                    updated = {**record, 'name': new_name.strip()}
+                    st.session_state['pending_dataset_label'] = label_of(updated)
+                    st.session_state['flash_message'] = f'已重命名为：{new_name.strip()}'
+                    st.session_state['manual_result'] = None
+                    st.session_state['agent_result'] = None
+                    st.rerun()
+            confirm = st.checkbox('我确认删除这份数据（连同对应 CSV 文件）',
+                                  key=f"confirm_del_{record['dataset_id']}")
+            if col_d.button('删除', disabled=not confirm):
+                if dataset_manager.delete_dataset(record['dataset_id']):
+                    st.session_state['reset_dataset_label'] = True
+                    st.session_state['manual_result'] = None
+                    st.session_state['agent_result'] = None
+                    st.session_state['flash_message'] = f"已删除：{record['name']}"
+                    st.rerun()
     st.divider()
     mode = st.radio('工作模式', ['手动流程', '自然语言'], help='新手推荐「自然语言」：说一句话自动完成；'
                                                              '「手动流程」可以自己挑选和编排每个工具。')
@@ -247,10 +301,22 @@ if mode == '手动流程':
                                                       format_func=lambda v: CHOICE_LABELS.get(v, v),
                                                       help=param_help)
                 elif param.type == 'columns':
-                    numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
-                    picked_cols = st.multiselect(param.desc or param.name, numeric,
-                                                 default=None, key=key,
-                                                 help='选择参与处理的数值列，留空表示全部')
+                    target = meta['target_col']
+                    numeric = [c for c in df.columns
+                               if c != target and pd.api.types.is_numeric_dtype(df[c])]
+                    text = [c for c in df.columns
+                            if c != target and not pd.api.types.is_numeric_dtype(df[c])]
+                    if getattr(param, 'kind', 'numeric') == 'text':
+                        candidates, kind_hint = text, '文本列'
+                    elif getattr(param, 'kind', 'numeric') == 'any':
+                        candidates, kind_hint = numeric + text, '全部列'
+                    else:
+                        candidates, kind_hint = numeric, '数值列'
+                    if not candidates:
+                        st.caption(f'当前数据集没有可选的{kind_hint}（已排除目标列 {target}），留空即按默认处理。')
+                    picked_cols = st.multiselect(
+                        param.desc or param.name, candidates, default=None, key=key,
+                        help=f'候选为{kind_hint}；留空表示按工具默认规则自动选择。')
                     params[param.name] = picked_cols or None
                 else:
                     params[param.name] = st.text_input(
@@ -264,6 +330,10 @@ if mode == '手动流程':
         if st.button('保存当前流程'):
             pipe = Pipeline(dataset_id, st.session_state['steps'])
             st.success(f'已保存到 {pipe.save(flow_path)}')
+        current_flow = json.dumps(Pipeline(dataset_id, st.session_state['steps']).to_dict(),
+                                  ensure_ascii=False, indent=2).encode('utf-8')
+        st.download_button('下载当前流程 JSON', current_flow, file_name='flow.json',
+                           mime='application/json', disabled=not st.session_state['steps'])
         flow_file = st.file_uploader('加载流程 JSON', type=['json'])
         if flow_file is not None and st.button('加载'):
             data = json.loads(flow_file.getvalue().decode('utf-8'))
@@ -302,6 +372,14 @@ if mode == '手动流程':
         if col_a.button('删除最后一步', disabled=not steps) and steps:
             steps.pop()
             st.rerun()
+        if steps:
+            step_labels = [f'第 {index} 步：{get_spec(step["tool_id"]).name}'
+                           for index, step in enumerate(steps, start=1)]
+            col_pick, col_rm = st.columns([1.6, 1])
+            picked_step = col_pick.selectbox('删除指定的第几步', step_labels, key='step_to_remove')
+            if col_rm.button('删除选中步骤'):
+                st.session_state['steps'].pop(step_labels.index(picked_step))
+                st.rerun()
         if col_b.button('清空步骤', disabled=not steps):
             st.session_state['steps'] = []
             st.session_state['plan_reasons'] = None

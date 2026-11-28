@@ -70,3 +70,17 @@ def test_failed_save_leaves_no_temp_file():
     with pytest.raises(ValueError):
         dataset_manager.save_dataset(b'', 'empty.csv')
     assert list(dataset_manager.DATA_DIR.glob('_tmp_*')) == []
+
+
+def test_rename_keeps_id_and_file():
+    payload = 'p,q,target\n1,2,0\n3,4,1\n5,6,0\n7,8,1\n'.encode('utf-8')
+    record = dataset_manager.save_dataset(payload, 'rename_src.csv', '原名', 'target')
+    updated = dataset_manager.rename_dataset(record['dataset_id'], '新名字')
+    assert updated['name'] == '新名字'
+    again = dataset_manager.find_dataset(record['dataset_id'])
+    assert again['name'] == '新名字'
+    assert again['file_path'] == record['file_path'] and again['checksum'] == record['checksum']
+    with pytest.raises(ValueError):
+        dataset_manager.rename_dataset(record['dataset_id'], '   ')
+    assert dataset_manager.find_dataset(record['dataset_id'])['name'] == '新名字'
+    dataset_manager.delete_dataset(record['dataset_id'])

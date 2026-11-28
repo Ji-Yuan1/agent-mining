@@ -143,12 +143,18 @@ class Pipeline:
         split_step = next((t['step'] for t in trace if t['tool_id'] == 'T05'), None)
         if not split_step:
             return []
+        warnings: list[str] = []
         late = [t for t in trace if t['step'] > split_step and t['category'] == 'preprocess']
-        if not late:
-            return []
-        names = '、'.join(f'第 {t["step"]} 步 {t["name"]}' for t in late)
-        return [f'第 {split_step} 步已划分训练集与测试集，其后的预处理（{names}）只作用于完整数据，'
-                '训练与测试仍使用划分时的原始值，指标等同于未处理；建议把预处理放在划分之前重新排一次']
+        if late:
+            names = '、'.join(f'第 {t["step"]} 步 {t["name"]}' for t in late)
+            warnings.append(f'第 {split_step} 步已划分训练集与测试集，其后的预处理（{names}）只作用于完整数据，'
+                            '训练与测试仍使用划分时的原始值，指标等同于未处理；建议把预处理放在划分之前重新排一次')
+        late_cluster = [t for t in trace if t['step'] > split_step and t['category'] == 'cluster']
+        if late_cluster:
+            names = '、'.join(f'第 {t["step"]} 步 {t["name"]}' for t in late_cluster)
+            warnings.append(f'第 {split_step} 步已划分训练集与测试集，其后的聚类（{names}）会使用包含测试集在内的'
+                            '全部样本；如果目的是评估聚类效果，可把划分删掉，避免误解指标含义')
+        return warnings
 
     def _write_record(self, summary: dict) -> str:
         """把本次运行摘要写入 outputs/runs，返回运行编号。"""

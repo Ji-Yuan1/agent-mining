@@ -80,3 +80,16 @@ def test_forced_classification_on_housing_is_unsupported_with_advice():
     assert res['status'] == 'unsupported'
     assert '连续数值' in res['question']
     assert '聚类' in res['question']
+
+
+def test_uploaded_dataset_can_be_named_in_sentence():
+    """上传数据集不在内置词典里，按注册表名称直白匹配应能直接选中。"""
+    payload = 'f1,f2,churn\n1,2,0\n3,4,1\n5,6,0\n7,8,1\n9,10,0\n'.encode('utf-8')
+    record = dataset_manager.save_dataset(payload, 'named_check.csv', '门店复购分析集', 'churn')
+    try:
+        res = executor.run_task('用门店复购分析集做分类，给出准确率', save_record=False)
+        assert res['status'] == 'success'
+        assert res['dataset']['dataset_id'] == record['dataset_id']
+        assert 'accuracy' in res['metrics']
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])
