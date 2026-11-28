@@ -57,6 +57,15 @@ def test_unparseable_csv_returns_readable_valueerror():
             dataset_manager.save_dataset(payload, 'bad.csv')
 
 
+def test_builtin_csv_used_without_download():
+    """仓库自带 CSV 的内置集应能直接读取，不依赖联网下载。"""
+    df, target, task_type = dataset_manager._load_builtin_csv(
+        dataset_manager.BUILTIN_DIR / 'california_housing.csv')
+    assert len(df) == 20640
+    assert target == 'target'
+    assert task_type == 'regression'
+
+
 def test_failed_save_leaves_no_temp_file():
     with pytest.raises(ValueError):
         dataset_manager.save_dataset(b'', 'empty.csv')

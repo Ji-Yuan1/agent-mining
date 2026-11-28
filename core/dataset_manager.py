@@ -159,6 +159,13 @@ def _insert(conn, record: dict) -> None:
     )
 
 
+def _load_builtin_csv(path: Path) -> tuple[pd.DataFrame, str, str]:
+    """直接从随仓库分发的 CSV 读取内置数据，避免联网下载。"""
+    df = pd.read_csv(path)
+    target = 'target' if 'target' in df.columns else None
+    return df, target, infer_task_type(df, target)
+
+
 def ensure_builtin(force: bool = False) -> list[str]:
     """导入内置数据集，已存在则跳过。返回本次新增的数据集标识。"""
     init_db()
@@ -170,14 +177,22 @@ def ensure_builtin(force: bool = False) -> list[str]:
             continue
         if key in skipped and not force:
             continue
-        try:
-            bunch = loader()
-        except Exception:
-            _mark_skip(key)
-            continue
-        df, target, task_type = _bunch_to_frame(bunch)
         path = BUILTIN_DIR / f'{key}.csv'
-        df.to_csv(path, index=False, encoding='utf-8')
+        if path.exists() and path.stat().st_size > 0 and not force:
+            # 仓库里已带成品 CSV 时直接读取，断网也能用
+            try:
+                df, target, task_type = _load_builtin_csv(path)
+            except (OSError, ValueError, pd.errors.ParserError):
+                _mark_skip(key)
+                continue
+        else:
+            try:
+                bunch = loader()
+            except Exception:
+                _mark_skip(key)
+                continue
+            df, target, task_type = _bunch_to_frame(bunch)
+            df.to_csv(path, index=False, encoding='utf-8')
         record = {
             'dataset_id': key,
             'name': label,
