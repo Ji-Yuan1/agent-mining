@@ -1,7 +1,6 @@
 """可视化工具：直方图、箱线图、散点图、相关性热力图、聚类结果图与混淆矩阵图。"""
 from __future__ import annotations
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 

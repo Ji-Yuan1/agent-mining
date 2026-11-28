@@ -18,12 +18,14 @@ plt.rcParams['axes.unicode_minus'] = False
 
 
 def numeric_columns(df: pd.DataFrame, exclude: list[str] | None = None) -> list[str]:
+    """返回数值型列名，可排除指定列（如目标列）。"""
     exclude = exclude or []
     cols = [c for c in df.columns if c not in exclude and pd.api.types.is_numeric_dtype(df[c])]
     return cols
 
 
 def feature_columns(df: pd.DataFrame, target: str | None) -> list[str]:
+    """返回特征列名，遇到非数值列直接报错并提示先做类别编码。"""
     cols = [c for c in df.columns if c != target]
     non_numeric = [c for c in cols if not pd.api.types.is_numeric_dtype(df[c])]
     if non_numeric:
@@ -34,6 +36,7 @@ def feature_columns(df: pd.DataFrame, target: str | None) -> list[str]:
 
 
 def save_figure(fig, tag: str) -> str:
+    """把图表保存到 outputs/figs 并返回绝对路径，文件名带毫秒时间戳避免覆盖。"""
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')[:-3]
     path = FIG_DIR / f'{tag}_{stamp}.png'
@@ -43,5 +46,6 @@ def save_figure(fig, tag: str) -> str:
 
 
 def figure_axes(figsize: tuple[float, float] = (6.4, 4.2)):
+    """创建固定尺寸的画布与坐标轴，供各可视化工具复用。"""
     fig, ax = plt.subplots(figsize=figsize)
     return fig, ax

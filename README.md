@@ -37,6 +37,7 @@ project3_agent_mining/
 │  ├─ verify_llm.py        大模型解析链路离线验证
 │  └─ mock_llm_server.py   本地 mock 的 OpenAI 兼容接口
 ├─ .env.example            大模型接口配置模板
+├─ pyproject.toml          pytest 与 ruff 配置
 ├─ requirements.txt
 └─ README.md
 ```
@@ -116,3 +117,25 @@ python examples/run_tool.py
 ## 十、界面自测记录
 
 2026-11-28 在浏览器里真实点击验证过两条入口：手动九步链条在「健身会员流失演示」上跑出 accuracy 0.9222、precision 0.9101、recall 0.9167、F1 0.9132，与命令行脚本逐项一致；自然语言入口自动选配出「缺失值填充 → 类别编码 → 训练测试划分 → 决策树 → 分类指标 → 混淆矩阵」并跑通。过程、截图与一致性核对见 `outputs/界面验证记录.md` 与 `outputs/gui_verify/`。
+
+## 十一、代码规范与维护约定
+
+**分层职责**：`app.py` 只负责界面与状态，不写业务逻辑；`core/` 不导入 streamlit；`core/tools/` 每个函数对应一个工具编号；`scripts/` 放可重复执行的验证脚本；`tests/` 不联网、不依赖本地数据库状态。
+
+**风格约定**：行宽 120（`pyproject.toml` 的 `[tool.ruff]`）；公共函数一律写一句 docstring，说明输入输出与副作用；工具函数的参数说明写在 `ToolSpec` 的 `Param` 里，不重复到 docstring；测试函数名用 `test_` + 行为描述，不写无信息量的 docstring。
+
+**新增一个工具**：先在 `core/tools/` 对应模块写好函数并用 `@tool(ToolSpec(...))` 注册（给出编号、类别、参数、输出键、适用任务类型、优先级）；再在 `core/tools/__init__.py` 确保模块被导入；最后补一条 `tests/test_tools.py` 用例。编号沿用 T 序列，不与已有冲突。
+
+**新增一个数据集**：把 CSV 放进 `data/samples/`，用界面「上传 CSV 数据集 → 入库」或 `dataset_manager.save_dataset()` 登记；重复上传同一文件会被 checksum 拦下。
+
+**验证顺序**（改完代码按这个顺序跑，全部离线）：
+
+```powershell
+python -m pytest -q                  # 单元测试与界面冒烟
+python scripts\smoke_check.py        # 注册表与数据链路冒烟
+python scripts\verify_cases.py       # 八条用例，输出 outputs/验证用例记录.md
+python scripts\verify_llm.py         # 大模型链路（用本地 mock，不消耗额度）
+```
+
+**关于联网**：`run_task` 默认 `use_llm=False`，程序化调用与测试一律走本地规则；只有界面勾选或显式传 `True` 才调用外部模型，避免误消耗额度、也保证结果可复现。
+

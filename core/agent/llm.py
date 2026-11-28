@@ -80,6 +80,7 @@ def config() -> dict[str, str]:
 
 
 def available() -> bool:
+    """是否具备调用条件：只要配置了 API Key 就返回 True。"""
     return bool(config()['api_key'])
 
 

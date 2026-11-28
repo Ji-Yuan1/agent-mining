@@ -1,0 +1,17 @@
+# 工具链配置文件（仅用于测试与静态检查，不作为打包入口）
+# 依赖安装仍以 requirements.txt 为准。
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+exclude = ["outputs", "data", "examples/run_tool.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# E501 由 line-length 控制；中文串较长的提示语允许超出
+ignore = ["E501"]

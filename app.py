@@ -24,6 +24,7 @@ TASK_LABEL = {'classification': '分类', 'clustering': '聚类', 'regression': 
 
 
 def boot() -> None:
+    """启动时初始化注册表与内置数据集，只执行一次。"""
     if 'booted' not in st.session_state:
         dataset_manager.ensure_builtin()
         st.session_state['booted'] = True
@@ -33,6 +34,7 @@ def boot() -> None:
 
 
 def render_figure(path: str) -> None:
+    """把图表文件渲染到界面，文件不存在时给出提示而不是静默跳过。"""
     if path and Path(path).exists():
         st.image(path)
 
@@ -47,6 +49,7 @@ def _fmt(value) -> str:
 
 
 def render_result(result: dict, key: str) -> None:
+    """统一渲染运行结果：状态提示、指标表、图表与执行轨迹。"""
     if not result:
         return
     if result['status'] != 'success':
@@ -65,8 +68,12 @@ def render_result(result: dict, key: str) -> None:
     trace = result.get('trace')
     if trace:
         st.markdown('**执行轨迹**')
-        rows = [{'步骤': t['step'], '工具': f"{t['tool_id']} {t['name']}", '参数': json.dumps(t['params'], ensure_ascii=False),
-                 '状态': t['status'], '耗时(秒)': t['seconds'], '说明': t['message']} for t in trace]
+        rows = [
+            {'步骤': t['step'], '工具': f"{t['tool_id']} {t['name']}",
+             '参数': json.dumps(t['params'], ensure_ascii=False),
+             '状态': t['status'], '耗时(秒)': t['seconds'], '说明': t['message']}
+            for t in trace
+        ]
         st.dataframe(pd.DataFrame(rows), hide_index=True)
 
 
@@ -172,9 +179,12 @@ if mode == '手动流程':
                                                       index=default_index, key=key)
                 elif param.type == 'columns':
                     numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
-                    params[param.name] = st.multiselect(param.desc or param.name, numeric, default=None, key=key) or None
+                    picked_cols = st.multiselect(param.desc or param.name, numeric,
+                                                 default=None, key=key)
+                    params[param.name] = picked_cols or None
                 else:
-                    params[param.name] = st.text_input(param.desc or param.name, value=str(param.default or ''), key=key)
+                    params[param.name] = st.text_input(
+                        param.desc or param.name, value=str(param.default or ''), key=key)
             if st.button('加入步骤'):
                 st.session_state['steps'].append({'tool_id': spec.tool_id, 'params': params})
                 st.success(f'已加入 {spec.name}')

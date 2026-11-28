@@ -24,11 +24,13 @@ class Pipeline:
         self.note = note
 
     def add_step(self, tool_id: str, params: dict | None = None) -> 'Pipeline':
+        """在步骤链末尾追加一个工具步骤，返回自身便于链式调用。"""
         get_spec(tool_id)
         self.steps.append({'tool_id': tool_id, 'params': params or {}})
         return self
 
     def remove_step(self, index: int) -> 'Pipeline':
+        """删除指定下标的步骤，返回自身便于链式调用。"""
         if 0 <= index < len(self.steps):
             self.steps.pop(index)
         return self
@@ -51,9 +53,11 @@ class Pipeline:
         return problems
 
     def to_dict(self) -> dict:
+        """把当前步骤链序列化为可存盘的结构。"""
         return {'version': 1, 'dataset_id': self.dataset_id, 'steps': self.steps, 'note': self.note}
 
     def save(self, path: str | Path) -> str:
+        """把步骤链写入 JSON 文件并返回路径，用于复现同一流程。"""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding='utf-8')
@@ -61,10 +65,12 @@ class Pipeline:
 
     @classmethod
     def load(cls, path: str | Path) -> 'Pipeline':
+        """从 JSON 文件恢复步骤链，构造新的 Pipeline 实例。"""
         data = json.loads(Path(path).read_text(encoding='utf-8'))
         return cls(data['dataset_id'], data.get('steps', []), data.get('note', ''))
 
     def run(self, save_record: bool = True) -> dict:
+        """按步骤链依次调用工具，汇总指标、图表与执行轨迹，并按需落运行记录。"""
         if not self.steps:
             return {'status': 'error', 'message': '步骤链为空：请先加入至少一个工具步骤再执行',
                     'trace': [], 'metrics': {}, 'figures': []}
@@ -129,6 +135,7 @@ class Pipeline:
         return summary
 
     def _write_record(self, summary: dict) -> str:
+        """把本次运行摘要写入 outputs/runs，返回运行编号。"""
         RUN_DIR.mkdir(parents=True, exist_ok=True)
         run_id = datetime.now().strftime('run_%Y%m%d_%H%M%S_%f')[:-3]
         record = {

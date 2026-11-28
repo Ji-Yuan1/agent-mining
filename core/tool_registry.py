@@ -41,6 +41,7 @@ def _ensure_loaded() -> None:
 
 
 def tool(spec: ToolSpec):
+    """装饰器：把函数按 ToolSpec 注册进工具表，并保留原始签名。"""
     def wrapper(func: Callable):
         REGISTRY[spec.tool_id] = (spec, func)
         return func
@@ -50,6 +51,7 @@ def tool(spec: ToolSpec):
 
 def result(status: str = 'success', data: Any = None, figure: str | None = None,
            metrics: dict | None = None, message: str = '', state: dict | None = None) -> dict:
+    """统一构造工具返回值：状态、数据、图表、指标、状态字典与提示语。"""
     return {
         'status': status,
         'data': data,
@@ -61,6 +63,7 @@ def result(status: str = 'success', data: Any = None, figure: str | None = None,
 
 
 def list_tools(category: str | None = None) -> list[ToolSpec]:
+    """按类别列出已注册工具，类别为空时返回全部。"""
     _ensure_loaded()
     specs = [spec for spec, _ in REGISTRY.values()]
     if category:
@@ -69,6 +72,7 @@ def list_tools(category: str | None = None) -> list[ToolSpec]:
 
 
 def get_spec(tool_id: str) -> ToolSpec:
+    """按工具编号取规格，编号不存在时抛 KeyError。"""
     _ensure_loaded()
     if tool_id not in REGISTRY:
         raise KeyError(f'工具不存在：{tool_id}')

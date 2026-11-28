@@ -10,16 +10,15 @@ from . import selector
 
 
 def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
-             use_llm: bool | None = None) -> dict:
+             use_llm: bool = False) -> dict:
     """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。
 
-    use_llm：None 表示按配置自动决定（有 Key 就先试大模型），False 强制用本地规则。
-    大模型调用失败、超时或输出不合法时静默回退规则解析，并在 parser 字段里标明实际来源。
+    use_llm 默认 False：程序化调用与测试一律走本地规则，避免隐式联网与不可复现。
+    只有界面勾选「用大模型解析这句话」或脚本显式传 True 时才调用模型；
+    调用失败、超时或输出不合法时静默回退规则，并在 parser 字段标明实际来源。
     """
     parsed = None
     parser_name = 'rule'
-    if use_llm is None:
-        use_llm = llm.available()
     if use_llm:
         parsed = llm.parse(text)
         if parsed:

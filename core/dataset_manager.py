@@ -133,12 +133,14 @@ def _bunch_to_frame(bunch) -> tuple[pd.DataFrame, str, str]:
 
 
 def checksum_of(path: Path) -> str:
+    """计算文件的 SHA-256，用于判断同一文件是否重复入库。"""
     sha = hashlib.sha256()
     sha.update(path.read_bytes())
     return sha.hexdigest()
 
 
 def init_db() -> None:
+    """建表并初始化注册表，首次运行或数据库丢失时调用。"""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     BUILTIN_DIR.mkdir(parents=True, exist_ok=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -147,10 +149,11 @@ def init_db() -> None:
 
 
 def _insert(conn, record: dict) -> None:
+    columns = ('dataset_id,name,source,task_type,n_samples,n_features,'
+               'target_col,file_path,checksum,created_at')
+    placeholders = ','.join(f':{name}' for name in columns.split(','))
     conn.execute(
-        'INSERT OR REPLACE INTO datasets '
-        '(dataset_id,name,source,task_type,n_samples,n_features,target_col,file_path,checksum,created_at) '
-        'VALUES (:dataset_id,:name,:source,:task_type,:n_samples,:n_features,:target_col,:file_path,:checksum,:created_at)',
+        f'INSERT OR REPLACE INTO datasets ({columns}) VALUES ({placeholders})',
         record,
     )
 
@@ -193,6 +196,7 @@ def ensure_builtin(force: bool = False) -> list[str]:
 
 
 def list_datasets(task_type: str | None = None) -> list[dict]:
+    """列出注册表中的数据集记录，可按任务类型过滤。"""
     init_db()
     with connection() as conn:
         rows = conn.execute('SELECT * FROM datasets ORDER BY source, name').fetchall()
@@ -203,6 +207,7 @@ def list_datasets(task_type: str | None = None) -> list[dict]:
 
 
 def find_dataset(dataset_id: str) -> dict | None:
+    """按数据集编号查一条记录，查不到返回 None。"""
     for item in list_datasets():
         if item['dataset_id'] == dataset_id:
             return item
@@ -210,6 +215,7 @@ def find_dataset(dataset_id: str) -> dict | None:
 
 
 def get_dataset(dataset_id: str) -> tuple[pd.DataFrame, dict]:
+    """按编号取出 DataFrame 与元信息，供工具层与界面使用。"""
     meta = find_dataset(dataset_id)
     if meta is None:
         raise KeyError(f'数据集不存在：{dataset_id}')
@@ -268,6 +274,7 @@ def save_dataset(content: bytes, filename: str, name: str | None = None,
 
 
 def delete_dataset(dataset_id: str) -> bool:
+    """删除数据记录与对应 CSV 文件，返回是否删除成功。"""
     meta = find_dataset(dataset_id)
     if meta is None:
         return False

@@ -136,5 +136,6 @@ def build_plan(intent: dict, meta: dict) -> dict:
 
 
 def describe_plan(plan: dict, specs: dict) -> str:
+    """把选配结果渲染成一句话说明，列出每一步工具名称与顺序。"""
     names = [specs.get(step['tool_id'], step['tool_id']) for step in plan['steps']]
     return ' → '.join(names)
