@@ -105,9 +105,9 @@ def heatmap(ctx: dict, method: str = 'pearson') -> dict:
 
 
 @tool(ToolSpec('T23', '聚类结果图', 'visualize', '把聚类标签画在二维平面上',
-               params=[Param('x', 'str', '', '横轴列，留空优先取 PC1'),
-                       Param('y', 'str', '', '纵轴列，留空优先取 PC2'),
-                       Param('label_col', 'str', 'cluster', '簇标签列名')],
+               params=[Param('x', 'str', '', '横轴列，留空时自动取第一主成分'),
+                       Param('y', 'str', '', '纵轴列，留空时自动取第二主成分'),
+                       Param('label_col', 'str', 'cluster', '分组标签列名')],
                outputs=['figure'], task_types=['clustering'], priority='P1'))
 def cluster_plot(ctx: dict, x: str = '', y: str = '', label_col: str = 'cluster') -> dict:
     df = ctx.get('data', ctx['data'])

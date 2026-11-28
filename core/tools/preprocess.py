@@ -14,7 +14,7 @@ from .common import feature_columns, numeric_columns
     'T01', '缺失值填充', 'preprocess', '按列填充缺失值，支持均值、中位数、众数与常数',
     params=[
         Param('method', 'choice', 'mean', '填充方式', ['mean', 'median', 'mode', 'constant']),
-        Param('constant_value', 'float', 0.0, '常数填充值，仅 method=constant 时生效'),
+        Param('constant_value', 'float', 0.0, '固定填充值，仅在填充方式选「固定常数」时生效'),
         Param('columns', 'columns', None, '参与填充的列，留空表示存在缺失的全部列', kind='any'),
     ],
     outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))

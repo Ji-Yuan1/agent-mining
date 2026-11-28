@@ -18,40 +18,129 @@ from core.tool_registry import get_spec, list_tools
 
 st.set_page_config(page_title='数据挖掘自动化工具', layout='wide')
 
+# 界面语言统一为中文：框架自带的英文按钮与文件大小提示用样式替换/隐藏，不影响任何功能
+st.markdown("""
+<style>
+[data-testid="stToolbar"] {display: none;}
+#MainMenu {visibility: hidden;}
+[data-testid="stFileUploaderDropzone"] button p {font-size: 0;}
+[data-testid="stFileUploaderDropzone"] button p::after {
+    content: "选择文件"; font-size: 0.9rem; font-weight: 500;}
+[data-testid="stFileUploaderDropzoneInstructions"] {display: none;}
+</style>
+""", unsafe_allow_html=True)
+
 CATEGORY_OPTIONS = {'全部工具': None, '① 准备数据（清洗与转换）': 'preprocess', '② 训练分类模型': 'classify',
                     '③ 聚类分组': 'cluster', '④ 评估效果': 'evaluate', '⑤ 画图看数据': 'visualize'}
 TASK_LABEL = {'classification': '分类', 'clustering': '聚类', 'regression': '回归'}
 
-# UI 层白话字典：只影响显示，不改变提交给核心层的任何取值
+# UI 层中文显示字典：只影响显示，不改变提交给核心层的任何取值
 CHOICE_LABELS = {
-    'mean': '均值 mean（平均数，最常用）', 'median': '中位数 median（受极端值影响小）',
-    'mode': '众数 mode（出现次数最多的值）', 'constant': '固定常数 constant（自己指定一个数）',
-    'label': '标签编码 label（文字→编号）', 'onehot': '独热编码 onehot（每个类别一列 0/1）',
-    'train': '训练集 train', 'test': '测试集 test',
+    'mean': '均值（平均数，最常用）', 'median': '中位数（不受极端值影响）',
+    'mode': '众数（出现次数最多的值）', 'constant': '固定常数（自己填一个数）',
+    'label': '标签编码（文字变编号）', 'onehot': '独热编码（每个类别占一列）',
+    'train': '训练集', 'test': '测试集',
     'classification': '分类', 'clustering': '聚类', 'regression': '回归',
-    'gini': '基尼 gini（默认，更快）', 'entropy': '信息熵 entropy',
-    'macro': '宏平均 macro（各类别一视同仁，推荐）', 'weighted': '加权平均 weighted（按类别样本量加权）',
-    'micro': '微平均 micro（合并所有预测统计）', 'matrix': '数值矩阵 matrix', 'figure': '图片 figure',
-    'minkowski': '闵可夫斯基 minkowski（默认）', 'euclidean': '欧氏距离 euclidean（直线距离）',
-    'manhattan': '曼哈顿距离 manhattan（街区距离）',
-    'rbf': '径向基 rbf（默认，适用面广）', 'linear': '线性 linear', 'poly': '多项式 poly',
-    'ward': 'ward（方差最小化，默认）', 'complete': 'complete（最长距离）', 'average': 'average（平均距离）',
-    'pearson': '皮尔逊 pearson（线性相关）', 'spearman': '斯皮尔曼 spearman（单调相关）',
+    'gini': '基尼系数（默认，算得快）', 'entropy': '信息熵',
+    'macro': '宏平均（各类平等看待，推荐）', 'weighted': '加权平均（按类别样本量加权）',
+    'micro': '微平均（把所有预测合起来算）', 'matrix': '数值矩阵', 'figure': '图片',
+    'minkowski': '闵可夫斯基距离（默认）', 'euclidean': '欧氏距离（直线距离）',
+    'manhattan': '曼哈顿距离（横竖折线距离）',
+    'rbf': '径向基核（默认，适用面广）', 'linear': '线性核', 'poly': '多项式核',
+    'sigmoid': 'S 形核', 'k-means++': '智能选初始中心（默认）', 'random': '随机选初始中心',
+    'ward': '方差最小化合并（默认）', 'complete': '最长距离合并', 'average': '平均距离合并',
+    'single': '最短距离合并',
+    'pearson': '皮尔逊相关（看线性关系）', 'spearman': '斯皮尔曼相关（看大小顺序关系）',
+}
+# 结果表里出现的离散取值，统一翻成中文
+VALUE_CN = {
+    'true': '是', 'false': '否', 'none': '无', '': '（自动）',
+    'success': '成功', 'error': '失败', 'need_clarification': '需要补充信息',
+    'unsupported': '暂不支持', 'classification': '分类', 'clustering': '聚类', 'regression': '回归',
+    'mean': '均值', 'median': '中位数', 'mode': '众数', 'constant': '固定常数',
+    'label': '标签编码', 'onehot': '独热编码', 'gini': '基尼系数', 'entropy': '信息熵',
+    'macro': '宏平均', 'weighted': '加权平均', 'micro': '微平均', 'matrix': '数值矩阵', 'figure': '图片',
+    'minkowski': '闵可夫斯基距离', 'euclidean': '欧氏距离', 'manhattan': '曼哈顿距离',
+    'rbf': '径向基核', 'linear': '线性核', 'poly': '多项式核', 'sigmoid': 'S 形核',
+    'k-means++': '智能选初始中心', 'random': '随机选初始中心',
+    'ward': '方差最小化合并', 'complete': '最长距离合并', 'average': '平均距离合并', 'single': '最短距离合并',
+    'pearson': '皮尔逊相关', 'spearman': '斯皮尔曼相关',
+}
+# 参数名 → 中文（按「工具.参数」区分，因为同名参数在不同工具里意思不同）
+PARAM_LABELS = {
+    'T01.method': '填充方式', 'T01.constant_value': '固定填充值', 'T01.columns': '参与填充的列',
+    'T02.columns': '参与标准化的列',
+    'T03.low': '缩放下限', 'T03.high': '缩放上限', 'T03.columns': '参与归一化的列',
+    'T04.method': '编码方式', 'T04.columns': '要编码的文本列',
+    'T05.test_size': '测试集占比', 'T05.random_state': '随机种子（固定后结果可复现）',
+    'T05.stratify': '分层抽样（保持类别比例）',
+    'T06.n_components': '保留的维度数', 'T06.columns': '参与降维的列',
+    'T07.n_neighbors': '邻居个数', 'T07.metric': '距离度量',
+    'T08.var_smoothing': '平滑系数（防止概率为 0）',
+    'T09.max_depth': '树的最大深度', 'T09.criterion': '划分标准',
+    'T10.n_estimators': '树的棵数', 'T10.max_depth': '每棵树的最大深度',
+    'T11.C': '惩罚系数（越小越宽松）', 'T11.kernel': '核函数',
+    'T12.C': '惩罚系数（越小越宽松）', 'T12.max_iter': '最大迭代次数',
+    'T13.average': '多类别平均方式', 'T14.normalize': '是否按比例显示',
+    'T15.n_clusters': '分成几组', 'T15.init': '初始中心选法', 'T15.random_state': '随机种子（固定后结果可复现）',
+    'T16.eps': '邻域半径', 'T16.min_samples': '核心点最少邻居数',
+    'T17.n_clusters': '分成几组', 'T17.linkage': '合并方式',
+    'T18.metric': '距离度量',
+    'T19.column': '要画的列', 'T19.bins': '分箱数',
+    'T20.column': '要画的列', 'T20.group_by': '按哪一列分组',
+    'T21.x': '横轴列', 'T21.y': '纵轴列', 'T21.hue': '按哪一列上色',
+    'T22.method': '相关系数类型',
+    'T23.x': '横轴列', 'T23.y': '纵轴列', 'T23.label_col': '分组标签列',
+    'T24.normalize': '是否按比例显示',
 }
 METRIC_LABELS = {
-    'accuracy': '准确率 accuracy（预测对的比例）', 'precision': '精确率 precision（报"是"里真是"是"的比例）',
-    'recall': '召回率 recall（真是"是"被找出来的比例）', 'f1': 'F1 分数（精确率与召回率的综合）',
+    'accuracy': '准确率（预测对的比例）', 'precision': '精确率（报"是"的里真是"是"的比例）',
+    'recall': '召回率（真是"是"里被找出来的比例）', 'f1': 'F1 分数（精确率与召回率的综合）',
     'train_rows': '训练集行数', 'test_rows': '测试集行数', 'n_train': '训练集样本数', 'n_test': '测试集样本数',
-    'stratified': '分层划分（保持类别比例）', 'algorithm': '使用算法', 'n_samples': '样本数',
-    'n_features': '特征列数', 'n_clusters': '簇数量', 'silhouette': '轮廓系数（-1~1，越大分组越清晰）',
-    'components': '降维后维度', 'explained_variance': '累计方差保留率', 'sizes': '各簇样本数',
-    'classes': '类别列表', 'normalized': '是否按比例归一',
-    'filled': '填充的缺失值个数', 'columns': '参与处理的列数', 'tree_depth': '决策树深度',
-    'top_features': '重要特征（前 5）', 'noise': '噪声点个数', 'eps': '邻域半径 eps',
-    'min_samples': '核心点最小样本数', 'random_state': '随机种子', 'bins': '分箱数',
+    'stratified': '是否分层抽样', 'algorithm': '使用的算法', 'n_samples': '样本数',
+    'n_features': '特征列数', 'n_clusters': '分组数量', 'silhouette': '轮廓系数（-1~1，越大分组越清晰）',
+    'components': '降维后维度', 'explained_variance': '累计方差保留率', 'sizes': '各组样本数',
+    'classes': '类别列表', 'normalized': '是否按比例显示',
+    'filled': '填充的缺失值个数', 'encoded': '编码的列数', 'columns': '参与处理的列数',
+    'tree_depth': '决策树深度',
+    'top_features': '最重要的特征（前 5）', 'noise': '噪声点个数', 'eps': '邻域半径',
+    'min_samples': '核心点最少邻居数', 'random_state': '随机种子', 'bins': '分箱数',
     'column': '绘制列', 'group_by': '分组列', 'x': '横轴列', 'y': '纵轴列', 'hue': '着色列',
-    'features': '参与计算的列数', 'method': '方法／距离度量', 'clusters': '图中簇数量',
+    'features': '参与计算的列数', 'method': '方法（距离或相关）', 'clusters': '图中分组数量',
+    'inertia': '簇内平方和（越小越紧凑）', 'label_col': '标签列',
 }
+
+
+def cn_value(value) -> str | list:
+    """把结果里的离散取值翻成中文；列表逐项翻译，数字原样返回。"""
+    if isinstance(value, bool):
+        return '是' if value else '否'
+    if isinstance(value, list):
+        return [cn_value(v) if isinstance(v, str) else v for v in value]
+    if isinstance(value, str):
+        return VALUE_CN.get(value.strip().lower(), value)
+    return value
+
+
+def cn_params(tool_id: str, params: dict) -> str:
+    """把轨迹里的参数字典写成「中文参数名 值」的短句，避免界面出现英文键名。"""
+    if not params:
+        return '默认参数'
+    parts = []
+    for name, value in params.items():
+        label = PARAM_LABELS.get(f'{tool_id}.{name}', name)
+        shown = cn_value(value) if not isinstance(value, list) else '、'.join(str(cn_value(v)) for v in cn_value(value))
+        parts.append(f'{label}：{shown}')
+    return '；'.join(parts)
+
+
+def fmt_default(value) -> str:
+    """参数默认值在中文说明里显示：布尔转是否，其余照抄但不出现空值。"""
+    if isinstance(value, bool):
+        return '是' if value else '否'
+    if value is None or value == '':
+        return '自动'
+    return str(value)
 TOOL_PLAIN = {
     'T01': '数据里有空白格子（缺失值）时先补上，否则很多模型会直接报错。',
     'T02': '把各列拉到同一量级，避免"数值大的列说了算"；K近邻、SVM、聚类前建议做。',
@@ -116,43 +205,44 @@ def render_result(result: dict, key: str) -> None:
     metrics = result.get('metrics', {})
     if metrics:
         st.markdown('**指标**')
-        rows = [{'指标': METRIC_LABELS.get(k, k), '数值': _fmt(v)} for k, v in metrics.items()]
+        rows = [{'指标': METRIC_LABELS.get(k, k), '数值': _fmt(cn_value(v))}
+                for k, v in metrics.items()]
         frame = pd.DataFrame(rows)
         st.dataframe(frame, hide_index=True)
         st.caption('怎么看：准确率/精确率/召回率/F1 越高越好，四个都要一起看；'
                    '聚类任务看轮廓系数，越接近 1 分组越清晰。')
-        st.download_button('下载指标 CSV', frame.to_csv(index=False).encode('utf-8-sig'),
+        st.download_button('下载指标表（CSV）', frame.to_csv(index=False).encode('utf-8-sig'),
                            file_name='指标.csv', mime='text/csv', key=f'{key}_metrics_csv')
     data = result.get('data')
     if isinstance(data, pd.DataFrame) and not data.empty:
-        st.markdown('**数据预览**')
+        st.markdown('**数据预览（前 10 行）**')
         st.dataframe(data.head(10))
-        st.download_button('下载数据预览 CSV', data.to_csv(index=False).encode('utf-8-sig'),
+        st.download_button('下载数据预览（CSV）', data.to_csv(index=False).encode('utf-8-sig'),
                            file_name='数据预览.csv', mime='text/csv', key=f'{key}_data_csv')
     for index, path in enumerate(result.get('figures', [])):
         render_figure(path)
         if path and Path(path).exists():
-            st.download_button(f'下载图 {index + 1}', Path(path).read_bytes(),
+            st.download_button(f'下载第 {index + 1} 张图', Path(path).read_bytes(),
                                file_name=Path(path).name, mime='image/png',
                                key=f'{key}_fig_{index}')
     trace = result.get('trace')
     if trace:
         st.markdown('**执行轨迹**')
         rows = [
-            {'步骤': t['step'], '工具': f"{t['tool_id']} {t['name']}",
-             '参数': json.dumps(t['params'], ensure_ascii=False),
-             '状态': t['status'], '耗时(秒)': t['seconds'], '说明': t['message']}
+            {'步骤': f'第 {t["step"]} 步', '工具': t['name'], '编号': t['tool_id'],
+             '参数': cn_params(t['tool_id'], t['params']),
+             '状态': cn_value(t['status']), '耗时（秒）': t['seconds'], '说明': t['message']}
             for t in trace
         ]
         frame = pd.DataFrame(rows)
         st.dataframe(frame, hide_index=True)
-        st.download_button('下载执行轨迹 CSV', frame.to_csv(index=False).encode('utf-8-sig'),
+        st.download_button('下载执行轨迹（CSV）', frame.to_csv(index=False).encode('utf-8-sig'),
                            file_name='执行轨迹.csv', mime='text/csv', key=f'{key}_trace_csv')
     run_id = result.get('run_id')
     if run_id:
         record = Path(__file__).resolve().parent / 'outputs' / 'runs' / f'{run_id}.json'
         if record.exists():
-            st.download_button('下载运行记录 JSON', record.read_bytes(),
+            st.download_button('下载运行记录（JSON）', record.read_bytes(),
                                file_name=f'{run_id}.json', mime='application/json',
                                key=f'{key}_run_json')
 
@@ -277,17 +367,18 @@ if mode == '手动流程':
                    '不知道怎么选？直接点右侧「一键填入推荐流程」。')
         category = st.selectbox('工具类别（按流程顺序排列）', list(CATEGORY_OPTIONS.keys()))
         tools = list_tools(CATEGORY_OPTIONS[category])
-        tool_name = st.selectbox('具体工具', [f'{t.tool_id} {t.name}' for t in tools] if tools else ['无'],
+        tool_name = st.selectbox('具体工具', [t.name for t in tools] if tools else ['无'],
                                  help='选中工具后，下方有白话说明与参数；选好点「加入步骤」加到右侧步骤链。')
         if tools:
-            spec = next(t for t in tools if f'{t.tool_id} {t.name}' == tool_name)
+            spec = next(t for t in tools if t.name == tool_name)
+            st.caption(f'**工具编号**：{spec.tool_id}（写实验报告时按编号对照）')
             st.caption(f'**工具说明**：{spec.description}')
             if spec.tool_id in TOOL_PLAIN:
                 st.caption(f'**什么时候用**：{TOOL_PLAIN[spec.tool_id]}')
             params = {}
             for param in spec.params:
                 key = f'param_{spec.tool_id}_{param.name}'
-                param_help = f'对应参数名 `{param.name}`（英文）· 默认值 {param.default}'
+                param_help = f'默认值：{fmt_default(param.default)}；留空或保持默认即按推荐值处理。'
                 if param.type == 'int':
                     params[param.name] = st.number_input(param.desc or param.name, min_value=int(param.min or 1),
                                                          max_value=int(param.max or 1000),
@@ -352,9 +443,9 @@ if mode == '手动流程':
             rows = []
             for index, step in enumerate(steps, start=1):
                 spec = get_spec(step['tool_id'])
-                rows.append({'序号': index, '工具': f'{spec.tool_id} {spec.name}',
+                rows.append({'序号': f'第 {index} 步', '工具': spec.name, '编号': spec.tool_id,
                              '这一步做什么': TOOL_PLAIN.get(spec.tool_id, ''),
-                             '参数': json.dumps(step['params'], ensure_ascii=False)})
+                             '参数': cn_params(spec.tool_id, step['params'])})
             st.dataframe(pd.DataFrame(rows), hide_index=True)
         else:
             st.info('步骤链为空。不知道从哪开始？点下方「一键填入推荐流程」，'
@@ -421,13 +512,13 @@ else:
 
     llm_ready = llm.available()
     use_llm = st.checkbox('用大模型解析这句话', value=llm_ready,
-                          help='需要配置环境变量 LLM_API_KEY（OpenAI 兼容接口，可改 LLM_BASE_URL 与 LLM_MODEL）。'
-                               '不勾选、没 Key 或调用失败时自动使用本地规则解析，断网也能跑。')
+                          help='需要在项目根目录的配置文件里填好接口密钥、接口地址与模型名。'
+                               '不勾选、没配或调用失败时自动改用本地规则，断网也能跑。')
     if llm_ready:
         cfg = llm.config()
-        st.caption(f"大模型解析已就绪：{cfg['model']} @ {cfg['base_url']}")
+        st.caption(f"大模型解析已就绪（模型：{cfg['model']}）")
     else:
-        st.caption('未检测到 LLM_API_KEY，当前只用本地规则解析；配置后勾选上面的选项即可启用。')
+        st.caption('未检测到大模型接口密钥，当前只用本地规则解析；配置好后勾选上面的选项即可启用。')
 
     if st.button('执行', type='primary'):
         st.session_state['agent_result'] = executor.run_task(
@@ -437,8 +528,8 @@ else:
     if result:
         st.markdown('**解析结果**')
         st.write(result.get('describe', ''))
-        st.caption('解析来源：' + ('大模型（OpenAI 兼容接口）' if result.get('parser') == 'llm'
-                                  else '本地规则（词典 + 正则）'))
+        st.caption('解析来源：' + ('大模型（在线接口）' if result.get('parser') == 'llm'
+                                  else '本地规则（内置词典与句式规则）'))
         if result.get('parser') == 'rule' and use_llm:
             st.caption('本次大模型解析未成功，已自动回退本地规则。')
         if result.get('dataset'):
@@ -446,7 +537,12 @@ else:
                        f"（{result['dataset']['dataset_id']}，目标列 {result['dataset']['target_col']}）")
         if result.get('candidates'):
             st.markdown('**数据集候选与得分**')
-            st.dataframe(pd.DataFrame(result['candidates']), hide_index=True)
+            cand_rows = [{'数据集': c['name'], '编号': c['dataset_id'],
+                          '任务类型': TASK_LABEL.get(c['task_type'], c['task_type']),
+                          '得分': c['score'],
+                          '命中理由': '；'.join(c['reasons']) or '无'}
+                         for c in result['candidates']]
+            st.dataframe(pd.DataFrame(cand_rows), hide_index=True)
         if result.get('plan'):
             st.markdown('**选配步骤**')
             st.write(result['plan_desc'])
