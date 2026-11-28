@@ -5,13 +5,28 @@ from .. import dataset_manager
 from ..pipeline import Pipeline
 from ..tool_registry import get_spec
 from . import intent as intent_parser
+from . import llm
 from . import selector
 
 
-def run_task(text: str, dataset_id: str | None = None, save_record: bool = True) -> dict:
-    """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。"""
-    parsed = intent_parser.parse(text)
-    base = {'intent': parsed, 'describe': intent_parser.describe(parsed)}
+def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
+             use_llm: bool | None = None) -> dict:
+    """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。
+
+    use_llm：None 表示按配置自动决定（有 Key 就先试大模型），False 强制用本地规则。
+    大模型调用失败、超时或输出不合法时静默回退规则解析，并在 parser 字段里标明实际来源。
+    """
+    parsed = None
+    parser_name = 'rule'
+    if use_llm is None:
+        use_llm = llm.available()
+    if use_llm:
+        parsed = llm.parse(text)
+        if parsed:
+            parser_name = 'llm'
+    if not parsed:
+        parsed = intent_parser.parse(text)
+    base = {'intent': parsed, 'describe': intent_parser.describe(parsed), 'parser': parser_name}
 
     if parsed['task_type'] == 'unknown':
         hint = ('未能判断任务类型：这句话里没找到任务动作。可以说「用决策树分类，给出准确率」'

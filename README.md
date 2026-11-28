@@ -23,13 +23,20 @@ project3_agent_mining/
 │  ├─ pipeline.py          步骤栈编排与运行记录
 │  ├─ tools/               预处理、分类、聚类、可视化工具
 │  └─ agent/               意图解析、数据集检索、工具选配、执行解释
+│     ├─ intent.py         规则意图解析（默认）
+│     ├─ llm.py            可选的大模型意图解析（OpenAI 兼容）
+│     ├─ selector.py       数据集检索与步骤选配
+│     └─ executor.py       串联执行与结果解释
 ├─ data/                   registry.db、内置与上传数据、样例 CSV
 ├─ outputs/                图表、运行记录、验证用例记录
 ├─ tests/                  单元测试与界面冒烟测试
 ├─ examples/run_tool.py    单工具调用示例
 ├─ scripts/
 │  ├─ smoke_check.py       冒烟检查
-│  └─ verify_cases.py      八条验证用例与记录生成
+│  ├─ verify_cases.py      八条验证用例与记录生成
+│  ├─ verify_llm.py        大模型解析链路离线验证
+│  └─ mock_llm_server.py   本地 mock 的 OpenAI 兼容接口
+├─ .env.example            大模型接口配置模板
 ├─ requirements.txt
 └─ README.md
 ```
@@ -75,18 +82,28 @@ python examples/run_tool.py
 
 ## 七、自动化的实现方式
 
-1. 意图解析：`core/agent/intent.py` 使用任务词典、算法词典、正则与槽位模板，把语句转换为任务类型、数据集线索、算法线索、簇数与维数。
+1. 意图解析：默认由 `core/agent/intent.py` 用任务词典、算法词典、正则与槽位模板，把语句转换为任务类型、数据集线索、算法线索、簇数与维数；也可切换到 `core/agent/llm.py` 的大模型解析（见下）。
 2. 数据集检索：`core/agent/selector.py` 在本地注册表上按名称命中、任务类型匹配与来源偏好打分排序，并在界面展示候选与得分。
 3. 工具选配：预置“任务类型—工具类别—参数依赖”能力矩阵，确定性生成步骤链，不使用随机选择。选配前会用 `probe()` 读取数据实况——存在缺失值就补 T01，存在文本特征列就补 T04，避免在含文本列的数据上把分类器直接打挂。
 4. 结果解释：`core/agent/executor.py` 用指标模板与阈值规则生成说明，结论由真实指标填充。
 
 词典位于 `core/agent/intent.py` 的 `DATASET_TERMS`、`ALGO_TERMS` 与 `TASK_TERMS`，新增说法只需补词条，无需改解析流程。
 
+### 可选：接入大模型做意图解析
+
+- 范围：只替换“语言理解”这一层。数据集检索、工具选配、管线执行与结果解释仍走本地确定性逻辑，模型不接触数据、不生成代码、不执行工具。
+- 启用：配置环境变量 `LLM_API_KEY`（OpenAI 兼容接口，用 `LLM_BASE_URL`、`LLM_MODEL` 指向各自服务商），界面勾选「用大模型解析这句话」。也可写进项目根目录 `.env`，模板见 `.env.example`。
+- 回退：没有 Key、请求超时（10 秒）、HTTP 报错或返回 JSON 不合规时，静默回退本地规则解析；界面用「解析来源」标明本次实际用的是大模型还是规则。
+- 离线验证：`python scripts\verify_llm.py` 会在本地起一个 mock 接口（`scripts\mock_llm_server.py`），真实走一遍 HTTP 解析与执行链路，不需要真实 Key。
+- 取舍：规则链路不联网、结果可复现，适合答辩现场；大模型解析更懂口语，但结果不保证逐字复现，需要联网。
+
 ## 八、已知限制
 
 - 工具集覆盖分类、聚类与可视化，回归建模未纳入；遇到回归任务会明确提示而不静默降级。
 - 指标基于单次训练测试划分，未做交叉验证与调参，用于流程验证而非最终模型评估。
 - 图表保存于 `outputs/figs/`，运行记录保存于 `outputs/runs/`，可通过运行标识回溯。
+- 大模型解析是可选增强：依赖联网与 Key，输出经 JSON 校验后才使用，同一句话的解析结果不保证逐次一致；需要可复现演示时用规则链路。
+- 部分内置数据集（如 california_housing）依赖在线下载，受限网络下会被跳过，见 `data/builtin_skip.json`。
 
 ## 九、三人分工对应
 

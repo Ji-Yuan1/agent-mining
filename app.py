@@ -12,7 +12,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import dataset_manager
-from core.agent import executor
+from core.agent import executor, llm
 from core.pipeline import Pipeline
 from core.tool_registry import get_spec, list_tools
 
@@ -73,7 +73,8 @@ def render_result(result: dict, key: str) -> None:
 boot()
 
 st.title('基于智能体的数据挖掘自动化工具')
-st.caption('自动化逻辑全部内建：意图解析、数据集检索、工具选配、执行与解释均在本地完成，断网可运行。')
+st.caption('自动化逻辑内建：意图解析、数据集检索、工具选配、执行与解释都在本地完成，断网可运行；'
+           '勾选「用大模型解析这句话」时才会调用在线接口，失败自动回退本地规则。')
 
 items = dataset_manager.list_datasets()
 if not items:
@@ -228,13 +229,28 @@ else:
     text = st.text_area('任务描述', value=default_text, height=90)
     force_dataset = st.checkbox('强制使用侧栏选中的数据集', value=False)
 
+    llm_ready = llm.available()
+    use_llm = st.checkbox('用大模型解析这句话', value=llm_ready,
+                          help='需要配置环境变量 LLM_API_KEY（OpenAI 兼容接口，可改 LLM_BASE_URL 与 LLM_MODEL）。'
+                               '不勾选、没 Key 或调用失败时自动使用本地规则解析，断网也能跑。')
+    if llm_ready:
+        cfg = llm.config()
+        st.caption(f"大模型解析已就绪：{cfg['model']} @ {cfg['base_url']}")
+    else:
+        st.caption('未检测到 LLM_API_KEY，当前只用本地规则解析；配置后勾选上面的选项即可启用。')
+
     if st.button('执行', type='primary'):
-        st.session_state['agent_result'] = executor.run_task(text, dataset_id if force_dataset else None)
+        st.session_state['agent_result'] = executor.run_task(
+            text, dataset_id if force_dataset else None, use_llm=use_llm)
 
     result = st.session_state['agent_result']
     if result:
         st.markdown('**解析结果**')
         st.write(result.get('describe', ''))
+        st.caption('解析来源：' + ('大模型（OpenAI 兼容接口）' if result.get('parser') == 'llm'
+                                  else '本地规则（词典 + 正则）'))
+        if result.get('parser') == 'rule' and use_llm:
+            st.caption('本次大模型解析未成功，已自动回退本地规则。')
         if result.get('candidates'):
             st.markdown('**数据集候选与得分**')
             st.dataframe(pd.DataFrame(result['candidates']), hide_index=True)
@@ -256,4 +272,5 @@ else:
                 st.caption(f'运行记录：outputs/runs/{result["run_id"]}.json')
 
     st.divider()
-    st.caption('提示：自动化链路不调用任何在线模型；若需在答辩现场演示，直接断网运行即可。')
+    st.caption('提示：本地规则链路不联网，断网可直接演示；勾选大模型解析时才调用在线接口，'
+               '接口不可用会自动回退规则，不影响结果可复现。')
