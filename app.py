@@ -46,6 +46,11 @@ METRIC_LABELS = {
     'n_features': '特征列数', 'n_clusters': '簇数量', 'silhouette': '轮廓系数（-1~1，越大分组越清晰）',
     'components': '降维后维度', 'explained_variance': '累计方差保留率', 'sizes': '各簇样本数',
     'classes': '类别列表', 'normalized': '是否按比例归一',
+    'filled': '填充的缺失值个数', 'columns': '参与处理的列数', 'tree_depth': '决策树深度',
+    'top_features': '重要特征（前 5）', 'noise': '噪声点个数', 'eps': '邻域半径 eps',
+    'min_samples': '核心点最小样本数', 'random_state': '随机种子', 'bins': '分箱数',
+    'column': '绘制列', 'group_by': '分组列', 'x': '横轴列', 'y': '纵轴列', 'hue': '着色列',
+    'features': '参与计算的列数', 'method': '方法／距离度量', 'clusters': '图中簇数量',
 }
 TOOL_PLAIN = {
     'T01': '数据里有空白格子（缺失值）时先补上，否则很多模型会直接报错。',
@@ -436,6 +441,9 @@ else:
                                   else '本地规则（词典 + 正则）'))
         if result.get('parser') == 'rule' and use_llm:
             st.caption('本次大模型解析未成功，已自动回退本地规则。')
+        if result.get('dataset'):
+            st.caption(f"实际使用数据集：{result['dataset']['name']}"
+                       f"（{result['dataset']['dataset_id']}，目标列 {result['dataset']['target_col']}）")
         if result.get('candidates'):
             st.markdown('**数据集候选与得分**')
             st.dataframe(pd.DataFrame(result['candidates']), hide_index=True)

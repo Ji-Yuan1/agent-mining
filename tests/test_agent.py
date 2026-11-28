@@ -93,3 +93,27 @@ def test_uploaded_dataset_can_be_named_in_sentence():
         assert 'accuracy' in res['metrics']
     finally:
         dataset_manager.delete_dataset(record['dataset_id'])
+
+
+def test_hint_with_extra_suffix_still_scores():
+    """用户/模型常写「xxx数据集」，多出的后缀不应让名称命不中。"""
+    from core.agent import selector
+
+    payload = 'a,b,label\n1,2,0\n3,4,1\n5,6,0\n7,8,1\n'.encode('utf-8')
+    record = dataset_manager.save_dataset(payload, 'suffix_check.csv', '客户流失样例', 'label')
+    try:
+        intent = {'task_type': 'classification',
+                  'datasets': [{'dataset_id': '', 'terms': ['客户流失样例数据集']}]}
+        scores = selector.score_datasets(intent)
+        hit = next(s for s in scores if s['dataset_id'] == record['dataset_id'])
+        assert hit['score'] >= 6.5
+        assert any('名称命中' in reason for reason in hit['reasons'])
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])
+
+
+def test_trend_wording_gets_honest_note():
+    """语句要求「预判以后走向」时，结论里要说明时序预测不在范围内。"""
+    res = executor.run_task('把鸢尾花分成 3 类，看看以后会不会变', save_record=False)
+    assert res['status'] == 'success'
+    assert any('时间序列' in line for line in res['explanation'])

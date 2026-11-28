@@ -192,9 +192,17 @@ def describe(intent: dict) -> str:
     task_label = {'classification': '分类', 'clustering': '聚类', 'regression': '回归',
                   'visualize': '可视化', 'unknown': '未识别'}[intent['task_type']]
     algo = intent['algorithm'] or '未指定'
-    dataset = '、'.join(item['dataset_id'] for item in intent['datasets']) or '未指定'
+    if intent['algorithm']:
+        try:
+            from ..tool_registry import get_spec
+            algo = f'{get_spec(intent["algorithm"]).name}（{intent["algorithm"]}）'
+        except Exception:  # 工具表未加载时退回编号，不影响解析展示
+            pass
+    dataset = '、'.join(item['dataset_id'] or '／'.join(item['terms'])
+                       for item in intent['datasets']) or '未指定'
     parts = [f'任务类型：{task_label}', f'数据集线索：{dataset}', f'算法线索：{algo}']
-    if intent.get('chart'):
+    # 图表类型只有可视化任务才有意义，分类/聚类句里不显示，避免看起来像解析错了
+    if intent.get('chart') and intent['task_type'] == 'visualize':
         chart_name = {'scatter': '散点图', 'hist': '直方图', 'box': '箱线图', 'heatmap': '热力图'}
         parts.append(f'图表类型：{chart_name.get(intent["chart"], intent["chart"])}')
     if intent['n_clusters']:

@@ -45,7 +45,9 @@ def test_extract_json_tolerates_fence_and_prose():
 
 def test_to_intent_validates_task_type():
     assert llm._to_intent({'task_type': 'classify'}, '随便') is None
-    assert llm._to_intent({'task_type': 'clustering', 'chart': 'pie'}, '随便') is None
+    # 图表类型非法不再整包作废，只按「未指定图表」处理
+    parsed = llm._to_intent({'task_type': 'clustering', 'chart': 'pie'}, '随便')
+    assert parsed is not None and parsed['chart'] is None
 
 
 def test_to_intent_maps_algorithm_and_chart():
@@ -74,6 +76,24 @@ def test_llm_dataset_hint_is_normalized_to_registered_id():
     assert parsed['datasets'][0]['dataset_id'] == 'wine'
     assert 'dataset' not in parsed['ambiguous']
     assert parsed['chart'] == 'heatmap'
+
+
+def test_chart_enum_placeholder_is_tolerated():
+    """模型有时会把枚举整串照抄（scatter|hist|box|heatmap），不能因此让整次解析作废。"""
+    text = '对客户流失样例数据集，进行分类，画出可视化图，预判以后客户数量走向'
+    parsed = llm._to_intent({'task_type': 'classification', 'chart': 'scatter|hist|box|heatmap',
+                             'dataset_hint': '客户流失样例数据集', 'need_metrics': True,
+                             'need_plot': True}, text)
+    assert parsed is not None
+    assert parsed['task_type'] == 'classification'
+    assert parsed['chart'] in (None, 'scatter')  # 取第一个合法项，分类任务不强制图表
+    viz = llm._to_intent({'task_type': 'visualize', 'chart': 'scatter|hist|box|heatmap'}, '画个图看看')
+    assert viz['chart'] == 'scatter'
+
+
+def test_algo_placeholder_string_means_no_algorithm():
+    parsed = llm._to_intent({'task_type': 'classification', 'algorithm': '空字符串'}, '做分类')
+    assert parsed['algorithm'] is None
 
 
 def test_cluster_count_accepts_chinese_numeral():

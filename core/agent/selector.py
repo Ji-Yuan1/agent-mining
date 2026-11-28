@@ -35,7 +35,11 @@ def score_datasets(intent: dict) -> list[dict]:
                 reasons.append(f'数据集标识命中 {hint["dataset_id"]}')
             else:
                 for term in hint['terms']:
-                    if term and (term in item['name'].lower() or term in item['dataset_id'].lower()):
+                    lowered = (term or '').lower()
+                    name = item['name'].lower()
+                    # 双向包含：既认「红酒」命中「红酒 wine」，也认用户多加了「数据集/数据」这类后缀
+                    if lowered and (lowered in name or name in lowered
+                                    or lowered in item['dataset_id'].lower()):
                         score += 6
                         reasons.append(f'名称命中「{term}」')
                         break

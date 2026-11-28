@@ -58,6 +58,12 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
         named = _dataset_by_name(text)
         if named:
             dataset_id = named
+            hit_meta = dataset_manager.find_dataset(named)
+            if hit_meta:
+                candidates = [{'dataset_id': named, 'name': hit_meta['name'],
+                               'task_type': hit_meta['task_type'], 'score': 10.0,
+                               'reasons': ['语句里点名了这个数据集']}] + [
+                                  c for c in candidates if c['dataset_id'] != named]
         elif 'dataset' in parsed['ambiguous'] or not candidates or candidates[0]['score'] <= 0.5:
             return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
                     'question': '请指明要分析的数据集，可使用内置数据集或先上传 CSV。'}
@@ -69,6 +75,10 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
     except (KeyError, FileNotFoundError) as exc:
         return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
                 'question': f'数据集不可用：{exc}'}
+
+    # 数据集定下来后回填到解析结果里，避免「线索：未指定」和「实际使用 xxx」看着矛盾
+    base['describe'] = intent_parser.describe({**parsed, 'datasets': [
+        {'dataset_id': '', 'terms': [meta['name']]}]})
 
     plan = selector.build_plan(parsed, meta)
     if not plan['supported']:
@@ -100,6 +110,9 @@ def _algo_name(trace: list[dict]) -> str:
         if item['category'] == 'classify':
             return item['name']
     return '分类器'
+
+
+TREND_WORDS = ('趋势', '走向', '以后', '未来', '后续', '接下来', '走势')
 
 
 def explain(result: dict, meta: dict, parsed: dict, plan: dict) -> list[str]:
@@ -170,5 +183,8 @@ def explain(result: dict, meta: dict, parsed: dict, plan: dict) -> list[str]:
 
     if result.get('figures'):
         lines.append(f'本次生成 {len(result["figures"])} 张图表，可在结果区查看。')
+    if any(word in parsed.get('text', '') for word in TREND_WORDS):
+        lines.append('语句里提到趋势/以后，属时间序列预测，当前工具集只做分类、聚类与可视化，'
+                     '不会给出未来走势；如需预测需要另接时序模型，这里的结论只描述当前数据。')
     lines.append('说明：以上结论基于单次运行与默认参数，未做调参与交叉验证，用于验证流程而非替代人工判断。')
     return lines

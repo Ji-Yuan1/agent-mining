@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -50,8 +51,8 @@ SYSTEM_PROMPT = """你是一个数据挖掘任务解析器，把用户的中文�
 {
   "task_type": "classification|clustering|regression|visualize|unknown",
   "dataset_hint": "用户提到的数据集名称，没有就空字符串",
-  "algorithm": "决策树|随机森林|朴素贝叶斯|KNN|SVM|逻辑回归|KMeans|DBSCAN|层次聚类|空字符串",
-  "chart": "scatter|hist|box|heatmap|空字符串",
+  "algorithm": "只填一个算法名，例如 决策树 或 KNN 或 KMeans；没有就空字符串",
+  "chart": "只填 scatter 或 hist 或 box 或 heatmap 中的一个词；不画图就空字符串",
   "n_clusters": 整数或 null,
   "n_components": 整数或 null,
   "need_metrics": true/false,
@@ -67,7 +68,8 @@ SYSTEM_PROMPT = """你是一个数据挖掘任务解析器，把用户的中文�
 2. 想分组、找人群、分成几类，就是 clustering；
 3. 只想看图（散点、分布、箱线、相关性），就是 visualize，并按图表类型填 chart；
 4. 想预测连续数值（房价、价格、销量），填 regression；
-5. 完全看不出意图时才填 unknown。"""
+5. 完全看不出意图时才填 unknown；
+6. 字段值只能填一个具体取值，不要照抄上面用 | 连起来的可选值列表。"""
 
 
 def config() -> dict[str, str]:
@@ -99,13 +101,27 @@ def _extract_json(content: str) -> dict[str, Any]:
 
 def _algo_tool_id(name: str) -> str | None:
     name = (name or '').strip()
-    if not name:
+    if not name or name in ('空字符串', '无', 'none', 'None', 'unknown'):
         return None
     lowered = name.lower()
     for tool_id, terms in ALGO_TERMS.items():
         if _hits(lowered, terms):
             return tool_id
     return None
+
+
+def _chart_of(obj: dict[str, Any]) -> str:
+    """取图表类型：模型偶尔会把 "scatter|hist|box|heatmap" 整串照抄，
+    这里逐个拆词取第一个合法项，取不到就当作没指定，而不是让整次解析作废。"""
+    raw = str(obj.get('chart') or '').strip().lower()
+    if not raw:
+        return ''
+    if raw in CHARTS:
+        return raw
+    for token in re.split(r'[|/,，、\s]+', raw):
+        if token in CHARTS and token:
+            return token
+    return ''
 
 
 def _to_int(value) -> int | None:
@@ -124,9 +140,7 @@ def _to_intent(obj: dict[str, Any], text: str) -> dict[str, Any] | None:
     task = str(obj.get('task_type', 'unknown')).strip()
     if task not in TASKS:
         return None
-    chart = str(obj.get('chart') or '').strip()
-    if chart not in CHARTS:
-        return None
+    chart = _chart_of(obj)
     if task == 'visualize' and not chart:
         chart = 'hist'
 
