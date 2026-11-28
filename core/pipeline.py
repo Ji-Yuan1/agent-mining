@@ -124,6 +124,7 @@ class Pipeline:
             'dataset': meta,
             'target': meta['target_col'],
             'n_steps': len(self.steps),
+            'warnings': self._order_warnings(trace),
             'labels': state.get('labels'),
             'pred': state.get('pred'),
             'y_true': state.get('y_true'),
@@ -133,6 +134,21 @@ class Pipeline:
         if save_record:
             summary['run_id'] = self._write_record(summary)
         return summary
+
+    def _order_warnings(self, trace: list[dict]) -> list[str]:
+        """顺序提醒：划分之后再做的预处理只作用于全量数据，训练/测试集仍是原始值。
+
+        这类顺序不会报错，但会让指标退回"未处理"的水平，必须显式提示，避免误以为已生效。
+        """
+        split_step = next((t['step'] for t in trace if t['tool_id'] == 'T05'), None)
+        if not split_step:
+            return []
+        late = [t for t in trace if t['step'] > split_step and t['category'] == 'preprocess']
+        if not late:
+            return []
+        names = '、'.join(f'第 {t["step"]} 步 {t["name"]}' for t in late)
+        return [f'第 {split_step} 步已划分训练集与测试集，其后的预处理（{names}）只作用于完整数据，'
+                '训练与测试仍使用划分时的原始值，指标等同于未处理；建议把预处理放在划分之前重新排一次']
 
     def _write_record(self, summary: dict) -> str:
         """把本次运行摘要写入 outputs/runs，返回运行编号。"""

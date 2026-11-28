@@ -90,7 +90,7 @@ def svm(ctx: dict, C: float = 1.0, kernel: str = 'rbf') -> dict:
                        Param('max_iter', 'int', 300, '最大迭代次数', min=50, max=2000)],
                outputs=['prediction'], task_types=['classification'], priority='P1'))
 def logistic(ctx: dict, C: float = 1.0, max_iter: int = 300) -> dict:
-    model = LogisticRegression(C=C, max_iter=max_iter, n_jobs=1)
+    model = LogisticRegression(C=C, max_iter=max_iter)
     return _fit_predict(ctx, model, '逻辑回归')
 
 

@@ -45,6 +45,19 @@ def test_u07_unknown_dataset_asks_for_choice():
     assert '数据集' in res['question']
 
 
+def test_relation_wording_falls_back_to_heatmap():
+    """界面示例句用的是口语「有没有关系」，应解析为相关性热力图而不是追问。"""
+    from core.agent import intent
+
+    parsed = intent.parse('帮我看下红酒数据里各个特征之间有没有关系')
+    assert parsed['task_type'] == 'visualize'
+    assert parsed['chart'] == 'heatmap'
+    res = executor.run_task('帮我看下红酒数据里各个特征之间有没有关系', save_record=False)
+    assert res['status'] == 'success'
+    assert res['dataset']['dataset_id'] == 'wine'
+    assert [step['tool_id'] for step in res['plan']['steps']] == ['T22']
+
+
 def test_u08_vague_request_asks_back():
     res = executor.run_task('帮我看下这个数据有没有异常', save_record=False)
     assert res['status'] == 'need_clarification'

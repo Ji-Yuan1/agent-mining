@@ -44,3 +44,16 @@ def test_cluster_flow_with_pca():
     assert out['status'] == 'success'
     assert out['metrics']['components'] == 2
     assert out['metrics']['n_clusters'] == 3
+
+
+def test_preprocess_after_split_raises_warning():
+    """划分之后再做标准化不会影响训练/测试集，必须给出提示而不是静默失效。"""
+    dataset_manager.ensure_builtin()
+    ok = Pipeline('wine').add_step('T02').add_step('T05').add_step('T11').add_step('T13').run(save_record=False)
+    late = Pipeline('wine').add_step('T05').add_step('T02').add_step('T11').add_step('T13').run(save_record=False)
+    assert ok['warnings'] == []
+    assert late['warnings'] and '划分' in late['warnings'][0]
+    # 顺序错了，标准化确实没作用到训练/测试集，指标回到未标准化水平
+    no_scale = Pipeline('wine').add_step('T05').add_step('T11').add_step('T13').run(save_record=False)
+    assert late['metrics']['accuracy'] == no_scale['metrics']['accuracy']
+    assert late['metrics']['accuracy'] != ok['metrics']['accuracy']

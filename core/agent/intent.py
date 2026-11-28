@@ -30,14 +30,14 @@ TASK_TERMS = {
     'clustering': ['聚类', '分群', '分组', '簇', '分成', '分为', '划分成', '几类', '分堆', '聚一聚'],
     'regression': ['回归', '预测数值', '预测房价', '预测价格'],
     'visualize': ['散点图', '散点', '直方图', '分布图', '分布', '箱线图', '箱型图', '热力图',
-                  '相关性图', '相关性', '柱状图', '饼图', '画图', '绘图', '可视化', '画出来',
-                  '画个图', '画个', '出图'],
+                  '相关性图', '相关性', '有没有关系', '关系', '柱状图', '饼图', '画图', '绘图',
+                  '可视化', '画出来', '画个图', '画个', '出图'],
 }
 
 CHART_TERMS = {
     'scatter': ['散点'],
     'box': ['箱线', '箱型', 'boxplot'],
-    'heatmap': ['热力', '相关性'],
+    'heatmap': ['热力', '相关性', '关系'],
     'hist': ['直方', '分布', 'hist'],
 }
 
@@ -67,16 +67,27 @@ def _hits(haystack: str, terms: list[str]) -> list[str]:
     return found
 
 
+def detect_datasets(text: str) -> list[dict]:
+    """按内置词典识别语句里提到的数据集，返回 [{dataset_id, terms}]。
+
+    规则解析与大模型解析共用这一层：模型负责判断任务与参数，数据集名称交给词典，
+    避免模型把「红酒数据」这种口语名直接当标识、导致后面检索不到。
+    """
+    lowered = (text or '').lower().replace('（', '(').replace('）', ')')
+    hits = []
+    for key, terms in DATASET_TERMS.items():
+        matched = _hits(lowered, terms)
+        if matched:
+            hits.append({'dataset_id': key, 'terms': matched})
+    return hits
+
+
 def parse(text: str) -> dict:
     """解析用户语句，返回结构化任务描述与解析证据。"""
     raw = text or ''
     lowered = raw.lower().replace('（', '(').replace('）', ')')
 
-    dataset_hits = []
-    for key, terms in DATASET_TERMS.items():
-        matched = _hits(lowered, terms)
-        if matched:
-            dataset_hits.append({'dataset_id': key, 'terms': matched})
+    dataset_hits = detect_datasets(raw)
 
     algorithm = None
     algorithm_term = ''

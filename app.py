@@ -106,6 +106,8 @@ def render_result(result: dict, key: str) -> None:
         return
     if result['status'] != 'success':
         st.error(result.get('message', '执行失败'))
+    for warning in result.get('warnings') or []:
+        st.warning(warning)
     metrics = result.get('metrics', {})
     if metrics:
         st.markdown('**指标**')

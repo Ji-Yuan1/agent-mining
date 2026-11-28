@@ -66,6 +66,16 @@ def test_visualize_defaults_to_hist_when_chart_missing():
     assert parsed['chart'] == 'hist'
 
 
+def test_llm_dataset_hint_is_normalized_to_registered_id():
+    """模型给的是口语名「红酒数据」，必须归一成 registry 里的 wine，否则检索不到会追问。"""
+    text = '帮我看下红酒数据里各个特征之间有没有关系'
+    parsed = llm._to_intent({'task_type': 'visualize', 'chart': 'heatmap',
+                             'dataset_hint': '红酒数据'}, text)
+    assert parsed['datasets'][0]['dataset_id'] == 'wine'
+    assert 'dataset' not in parsed['ambiguous']
+    assert parsed['chart'] == 'heatmap'
+
+
 def test_cluster_count_accepts_chinese_numeral():
     parsed = llm._to_intent({'task_type': 'clustering', 'n_clusters': '三'}, '分成三类')
     assert parsed['n_clusters'] == 3

@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .intent import ALGO_TERMS, CN_NUM, _hits
+from .intent import ALGO_TERMS, CN_NUM, _hits, detect_datasets
 
 DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 DEFAULT_MODEL = 'gpt-4o-mini'
@@ -131,7 +131,11 @@ def _to_intent(obj: dict[str, Any], text: str) -> dict[str, Any] | None:
         chart = 'hist'
 
     hint = str(obj.get('dataset_hint') or '').strip()
-    datasets = [{'dataset_id': '', 'terms': [hint]}] if hint else []
+    # 模型给的是口语名（如「红酒数据」），不能直接当数据集标识用；
+    # 先按内置词典从原句识别数据集，识别不到才把模型给的名字当作待匹配线索。
+    datasets = detect_datasets(text)
+    if not datasets and hint:
+        datasets = [{'dataset_id': '', 'terms': [hint]}]
 
     tool_id = _algo_tool_id(str(obj.get('algorithm') or ''))
 

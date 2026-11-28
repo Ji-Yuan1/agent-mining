@@ -1,0 +1,258 @@
+{
+  "passed": 42,
+  "total": 42,
+  "rows": [
+    {
+      "tool": "T01",
+      "item": "均值填充等于剩余样本均值",
+      "ok": true,
+      "detail": "填充值 5.913571 vs 剩余样本均值 5.913571，填 15 个"
+    },
+    {
+      "tool": "T01",
+      "item": "中位数填充等于剩余样本中位数",
+      "ok": true,
+      "detail": "填充值 1.300000 vs 中位数 1.300000"
+    },
+    {
+      "tool": "T01",
+      "item": "常数填充取指定值",
+      "ok": true,
+      "detail": "指定列的空值全部变为 -1"
+    },
+    {
+      "tool": "T01",
+      "item": "文本列按众数填充",
+      "ok": true,
+      "detail": "众数 mid"
+    },
+    {
+      "tool": "T02",
+      "item": "零均值单位方差且与 StandardScaler 一致",
+      "ok": true,
+      "detail": "均值偏差 7.8e-16，标准差偏差 1.1e-16，与 StandardScaler 逐元素一致=True"
+    },
+    {
+      "tool": "T03",
+      "item": "缩放到 [0,1] 且与 MinMaxScaler 一致",
+      "ok": true,
+      "detail": "实际区间 [0.000000, 1.000000]，与 MinMaxScaler 一致"
+    },
+    {
+      "tool": "T03",
+      "item": "非法区间被拒绝",
+      "ok": true,
+      "detail": "归一化执行失败：归一化区间下界必须小于上界"
+    },
+    {
+      "tool": "T04",
+      "item": "标签编码与 LabelEncoder 一致",
+      "ok": true,
+      "detail": "与 LabelEncoder 一致=True，映射 {'丙': 0, '乙': 1, '甲': 2}"
+    },
+    {
+      "tool": "T04",
+      "item": "独热编码与 get_dummies 一致",
+      "ok": true,
+      "detail": "列数 8 vs 8，取值一致=True"
+    },
+    {
+      "tool": "T04",
+      "item": "默认不改动目标列",
+      "ok": true,
+      "detail": "标签编码不碰目标列"
+    },
+    {
+      "tool": "T05",
+      "item": "同种子划分结果与 sklearn 一致",
+      "ok": true,
+      "detail": "训练 105 / 测试 45，与 sklearn 同种子索引一致=True，无重叠=True"
+    },
+    {
+      "tool": "T05",
+      "item": "无目标列时给出明确报错",
+      "ok": true,
+      "detail": "训练测试划分执行失败：划分训练测试集需要目标列，当前数据未指定目标列"
+    },
+    {
+      "tool": "T06",
+      "item": "主成分得分与方差贡献率与 sklearn 一致",
+      "ok": true,
+      "detail": "与 sklearn PCA 一致=True，方差贡献率 0.9581 vs 0.9581"
+    },
+    {
+      "tool": "T06",
+      "item": "维数超过特征数时拒绝",
+      "ok": true,
+      "detail": "主成分降维执行失败：主成分个数不得超过特征数 4"
+    },
+    {
+      "tool": "T07",
+      "item": "K 近邻与 sklearn 同参数同结果",
+      "ok": true,
+      "detail": "K 近邻预测逐条一致=True，准确率 0.9778 vs sklearn 0.9778"
+    },
+    {
+      "tool": "T08",
+      "item": "朴素贝叶斯与 sklearn 同参数同结果",
+      "ok": true,
+      "detail": "朴素贝叶斯预测逐条一致=True，准确率 0.9111 vs sklearn 0.9111"
+    },
+    {
+      "tool": "T09",
+      "item": "决策树与 sklearn 同参数同结果",
+      "ok": true,
+      "detail": "决策树预测逐条一致=True，准确率 0.9333 vs sklearn 0.9333"
+    },
+    {
+      "tool": "T10",
+      "item": "随机森林与 sklearn 同参数同结果",
+      "ok": true,
+      "detail": "随机森林预测逐条一致=True，准确率 0.8889 vs sklearn 0.8889"
+    },
+    {
+      "tool": "T11",
+      "item": "支持向量机与 sklearn 同参数同结果",
+      "ok": true,
+      "detail": "支持向量机预测逐条一致=True，准确率 0.9556 vs sklearn 0.9556"
+    },
+    {
+      "tool": "T12",
+      "item": "逻辑回归与 sklearn 同参数同结果",
+      "ok": true,
+      "detail": "逻辑回归预测逐条一致=True，准确率 0.9333 vs sklearn 0.9333"
+    },
+    {
+      "tool": "T13",
+      "item": "四项指标与 sklearn 逐项一致（macro）",
+      "ok": true,
+      "detail": "accuracy=0.9333、precision=0.9345、recall=0.9333、f1=0.9333"
+    },
+    {
+      "tool": "T14",
+      "item": "混淆矩阵与 sklearn 一致且图表可渲染",
+      "ok": true,
+      "detail": "矩阵与 sklearn 一致=True，元素总和 45，29 KB, std=0.276"
+    },
+    {
+      "tool": "T09",
+      "item": "树深不大于是设定的最大深度",
+      "ok": true,
+      "detail": "实际树深 5 ≤ 5"
+    },
+    {
+      "tool": "T15",
+      "item": "K 均值标签与惯性可由 sklearn 复算",
+      "ok": true,
+      "detail": "与标签一致 ARI=1.0000，惯性 78.851 vs 手算 78.851，簇大小 {0: 62, 1: 50, 2: 38}"
+    },
+    {
+      "tool": "T16",
+      "item": "DBSCAN 标签、簇数、噪声数与 sklearn 一致",
+      "ok": true,
+      "detail": "与 sklearn 标签一致=True，6 簇、噪声 58"
+    },
+    {
+      "tool": "T17",
+      "item": "层次聚类分区与 sklearn 一致",
+      "ok": true,
+      "detail": "与 sklearn 分区一致 ARI=1.0000"
+    },
+    {
+      "tool": "T18",
+      "item": "轮廓系数与 sklearn 一致",
+      "ok": true,
+      "detail": "0.5528 vs sklearn 0.5528"
+    },
+    {
+      "tool": "T18",
+      "item": "只有一个簇时拒绝计算",
+      "ok": true,
+      "detail": "轮廓系数执行失败：至少需要两个簇才能计算轮廓系数"
+    },
+    {
+      "tool": "T19",
+      "item": "直方图绘入的样本与指定列一致",
+      "ok": true,
+      "detail": "绘入 150 个样本（数据源 150 个），分箱 15，20 KB, std=0.197"
+    },
+    {
+      "tool": "T20",
+      "item": "箱线图分组数据与源数据一致",
+      "ok": true,
+      "detail": "3 组箱线数据与源数据一致=True，27 KB, std=0.129"
+    },
+    {
+      "tool": "T21",
+      "item": "散点图横纵坐标取自指定列",
+      "ok": true,
+      "detail": "横纵坐标与源列一致=True，36 KB, std=0.125"
+    },
+    {
+      "tool": "T22",
+      "item": "热力图矩阵等于相关系数矩阵",
+      "ok": true,
+      "detail": "热力图矩阵与 df.corr 逐元素一致=True，41 KB, std=0.351"
+    },
+    {
+      "tool": "T23",
+      "item": "聚类图按簇着色且点数等于样本数",
+      "ok": true,
+      "detail": "3 个簇各一组散点，合计 150 点，44 KB, std=0.122"
+    },
+    {
+      "tool": "T24",
+      "item": "混淆矩阵图内数值与 sklearn 一致",
+      "ok": true,
+      "detail": "图内矩阵与 sklearn 混淆矩阵一致=True，29 KB, std=0.271"
+    },
+    {
+      "tool": "数据管理",
+      "item": "CSV 入库→取用→删除闭环",
+      "ok": true,
+      "detail": "入库 u_cfe56a2bfb，取回形状 (30, 5)，删除后记录已消失=True"
+    },
+    {
+      "tool": "数据管理",
+      "item": "任务类型推断（离散=分类，连续=回归）",
+      "ok": true,
+      "detail": "离散整数目标→分类；连续目标→回归"
+    },
+    {
+      "tool": "智能体",
+      "item": "任务书示例句解析出分类/朴素贝叶斯/鸢尾花",
+      "ok": true,
+      "detail": "task=classification, algo=T08, dataset=['iris']"
+    },
+    {
+      "tool": "智能体",
+      "item": "任务书示例句的指标可由 sklearn 独立复算",
+      "ok": true,
+      "detail": "准确率 0.9111 vs 复算 0.9111；精确率 0.9155 vs 0.9155"
+    },
+    {
+      "tool": "智能体",
+      "item": "聚类语句自动选 3 簇并给轮廓系数",
+      "ok": true,
+      "detail": "3 簇，轮廓系数 0.4599"
+    },
+    {
+      "tool": "智能体",
+      "item": "相关性语句自动选热力图与对应数据集",
+      "ok": true,
+      "detail": "步骤 ['T22']，数据集 wine"
+    },
+    {
+      "tool": "智能体",
+      "item": "缺数据集时要求澄清而不是瞎猜",
+      "ok": true,
+      "detail": "need_clarification"
+    },
+    {
+      "tool": "智能体",
+      "item": "回归任务明确说明不支持",
+      "ok": true,
+      "detail": "unsupported"
+    }
+  ]
+}
