@@ -95,7 +95,7 @@ python examples/run_tool.py
 - 范围：只替换“语言理解”这一层。数据集检索、工具选配、管线执行与结果解释仍走本地确定性逻辑，模型不接触数据、不生成代码、不执行工具。
 - 启用：配置环境变量 `LLM_API_KEY`（OpenAI 兼容接口，用 `LLM_BASE_URL`、`LLM_MODEL` 指向各自服务商），界面勾选「用大模型解析这句话」。也可写进项目根目录 `.env`，模板见 `.env.example`。本项目实测可用的是智谱 `glm-4-flash`：`LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4`。
 - 回退：没有 Key、请求超时（10 秒）、HTTP 报错或返回 JSON 不合规时，静默回退本地规则解析；界面用「解析来源」标明本次实际用的是大模型还是规则。
-- 离线验证：`python scripts\verify_llm.py` 会在本地起一个 mock 接口（`scripts\mock_llm_server.py`），真实走一遍 HTTP 解析与执行链路，不需要真实 Key。
+- 离线验证：`python scripts\verify_llm.py` 会在本地起一个 mock 接口（`scripts\mock_llm_server.py`），真实走一遍 HTTP 解析与执行链路，不需要真实 Key；脚本会自动登记所需的演示数据集（`data/samples/fitness_churn_demo.csv`），干净环境可直接运行。
 - 取舍：规则链路不联网、结果可复现，适合答辩现场；大模型解析更懂口语，但结果不保证逐字复现，需要联网。
 
 ## 八、已知限制
