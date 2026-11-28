@@ -109,7 +109,19 @@ def parse(text: str) -> dict:
     viz_terms = task_hits.pop('visualize', [])
 
     task_type = 'unknown'
-    if task_hits:
+    # 显式说法优先：句子里明说「分成 N 类 / 聚类」就是聚类，明说图表类型且没有分类动词就是可视化。
+    # 否则「把会员流失演示分成 3 类」会被 "流失" 这个分类词抢走，选配成分类器。
+    strong_cluster = bool(re.search(
+        r'(?:分成|分为|聚成|划分成|归成)\s*[0-9一二两三四五六七八九十]+\s*(?:类|个簇|簇|组)', lowered)) \
+        or '聚类' in lowered
+    strong_chart = any(term in lowered for term in
+                       ('散点图', '散点', '直方图', '箱线图', '箱型图', '热力图', '相关性', '关系'))
+    classify_verb = any(term in lowered for term in ('分类', '判别', '识别', '预测'))
+    if strong_cluster:
+        task_type = 'clustering'
+    elif strong_chart and not classify_verb:
+        task_type = 'visualize'
+    elif task_hits:
         # 取命中词最长的一类，避免“分成三类”被当作分类
         priority = sorted(task_hits.items(), key=lambda kv: max(len(t) for t in kv[1]), reverse=True)
         task_type = priority[0][0]
