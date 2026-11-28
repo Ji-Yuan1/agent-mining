@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import csv
 import hashlib
 import json
 import re
@@ -233,13 +234,16 @@ def save_dataset(content: bytes, filename: str, name: str | None = None,
     raw = DATA_DIR / f'_tmp_{_slug(filename)}'
     raw.write_bytes(content)
     df = None
-    for encoding in ('utf-8-sig', 'utf-8', 'gb18030'):
-        try:
-            df = pd.read_csv(raw, sep=None, engine='python', encoding=encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    raw.unlink(missing_ok=True)
+    try:
+        # 编码不支持、空文件、无法识别分隔符等解析失败统一落入 df=None，转成可读 ValueError
+        for encoding in ('utf-8-sig', 'utf-8', 'gb18030'):
+            try:
+                df = pd.read_csv(raw, sep=None, engine='python', encoding=encoding)
+                break
+            except (UnicodeDecodeError, csv.Error, pd.errors.EmptyDataError):
+                continue
+    finally:
+        raw.unlink(missing_ok=True)
     if df is None:
         raise ValueError('CSV 解析失败，请检查文件编码与分隔符')
     df.columns = _clean_columns(df.columns)

@@ -48,3 +48,16 @@ def test_duplicate_upload_rejected():
     with pytest.raises(ValueError):
         dataset_manager.save_dataset(payload, 'dup_b.csv', '重复集B', 'y')
     dataset_manager.delete_dataset(record['dataset_id'])
+
+
+def test_unparseable_csv_returns_readable_valueerror():
+    cases = [b'', b'\n\n', bytes(range(256)), b'a,b\n', b'a\n1\n2\n']
+    for payload in cases:
+        with pytest.raises(ValueError):
+            dataset_manager.save_dataset(payload, 'bad.csv')
+
+
+def test_failed_save_leaves_no_temp_file():
+    with pytest.raises(ValueError):
+        dataset_manager.save_dataset(b'', 'empty.csv')
+    assert list(dataset_manager.DATA_DIR.glob('_tmp_*')) == []
