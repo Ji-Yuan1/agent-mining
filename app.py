@@ -11,7 +11,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from core import dataset_manager
+from core import advisor, dataset_manager
 from core.agent import executor, llm, selector
 from core.pipeline import Pipeline
 from core.tool_registry import get_spec, list_tools
@@ -177,6 +177,7 @@ def boot() -> None:
         st.session_state.setdefault('steps', [])
         st.session_state.setdefault('manual_result', None)
         st.session_state.setdefault('agent_result', None)
+        st.session_state.setdefault('nl_text', '')
 
 
 def render_figure(path: str) -> None:
@@ -502,18 +503,48 @@ else:
     st.subheader('用一句话描述任务（新手推荐 🌱）')
     st.caption('不用挑工具：直接说你想做什么，智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释结果」。'
                '选一句示例直接执行，也可以换成自己的说法。')
+    picked_advice = advisor.advise(meta)
+    with st.expander('💡 AI 建议：这份数据能做什么（本地分析，不联网）', expanded=True):
+        st.write(picked_advice['summary'])
+        col_yes, col_no = st.columns(2)
+        with col_yes:
+            st.markdown('**可以做**')
+            for item in picked_advice['can_do']:
+                st.write(f'- {item}')
+        with col_no:
+            st.markdown('**不建议做**')
+            for item in picked_advice['cant_do']:
+                st.write(f'- {item}')
+        st.markdown(f'**推荐流程**：{picked_advice["flow"]}')
+        if picked_advice['tips']:
+            st.markdown('**注意事项**')
+            for tip in picked_advice['tips']:
+                st.write(f'- {tip}')
+        st.markdown('**可以这么说（点右侧按钮自动填入下方输入框）**')
+        for index, sentence in enumerate(picked_advice['sentences']):
+            col_text, col_use = st.columns([5, 1])
+            col_text.write(f'{index + 1}. {sentence}')
+            if col_use.button('用这句', key=f'advice_fill_{index}'):
+                st.session_state['nl_text'] = sentence
+                st.rerun()
+
     examples = [
-        '对鸢尾花数据集，用朴素贝叶斯进行分类，并给出分类结果的精确率和召回率',
+        picked_advice['sentences'][0],
+        picked_advice['sentences'][1],
         '把鸢尾花分成 3 类，看看每一类长什么样',
         '手写数字降成两维再聚类，画出来',
-        '乳腺癌数据用决策树分类，给出混淆矩阵',
         '帮我看下红酒数据里各个特征之间有没有关系',
-        '用红酒数据训练一个随机森林模型，看看准确率怎么样',
     ]
-    picked = st.selectbox('示例语句', ['（自定义）'] + examples,
+
+    def _sync_example() -> None:
+        """选择示例语句时把它写进输入框；选「（自定义）」则清空，方便自己写。"""
+        value = st.session_state.get('example_pick')
+        st.session_state['nl_text'] = '' if not value or value == '（自定义）' else value
+
+    picked = st.selectbox('示例语句', ['（自定义）'] + examples, key='example_pick',
+                          on_change=_sync_example,
                           help='选中即自动填入下方输入框；换成「（自定义）」可以自己写。')
-    default_text = '' if picked == '（自定义）' else picked
-    text = st.text_area('任务描述', value=default_text, height=90,
+    text = st.text_area('任务描述', key='nl_text', height=90,
                         help='一句话说清：用哪个数据集、做什么（分类/聚类/画图）、想要什么结果（指标或图）。')
     force_dataset = st.checkbox('强制使用侧栏选中的数据集', value=False,
                                 help='勾选后忽略你话里提到的数据集，直接用左侧选中的这份。')
