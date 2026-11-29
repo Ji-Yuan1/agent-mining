@@ -47,6 +47,19 @@ def test_name_that_is_dataset_id_is_not_used_in_sentences(monkeypatch):
     assert dataset_manager.display_name({'name': 'u_ab0ab4818b'}) == '未命名数据集'
 
 
+def test_capability_counts_come_from_tool_registry():
+    from core.tool_registry import list_tools
+
+    advice = advisor.advise(_meta('iris'))
+    n_classify = sum(1 for spec in list_tools() if spec.category == 'classify')
+    assert f'{n_classify} 种' in advice['can_do'][0], '分类器数量应与注册表一致'
+    n_cluster = sum(1 for spec in list_tools() if spec.category == 'cluster')
+    assert f'{n_cluster} 种' in advice['can_do'][2], '聚类数量应与注册表一致'
+
+    reg = advisor.advise(_meta('california'))
+    assert f'{len(list_tools())} 个工具' in reg['cant_do'][1]
+
+
 def test_clustering_advice_requires_standardization(monkeypatch):
     df = pd.DataFrame({'年龄': [20, 30, 40, 50, 60], '月消费': [1, 2, 300, 4, 5],
                        '偏好品类': ['A', 'A', 'B', 'B', 'C']})

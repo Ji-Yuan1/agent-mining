@@ -8,7 +8,12 @@ from __future__ import annotations
 import pandas as pd
 
 from . import dataset_manager
-from .tool_registry import get_spec
+from .tool_registry import get_spec, list_tools
+
+
+def _count_tools(category: str) -> int:
+    """按工具注册表的真实条目计数，能力清单里的数字随之变化，不会写死。"""
+    return sum(1 for spec in list_tools() if spec.category == category)
 
 
 def _short_name(meta: dict) -> str:
@@ -83,8 +88,10 @@ def advise(meta: dict) -> dict:
         detail = '、'.join(f'{k} {int(v)} 条' for k, v in counts.items())
         summary = (f'这是一份分类数据：{rows} 行 × {cols} 列，目标列「{target}」有 {n_class} 个类别'
                    f'（{detail}）。适合训练分类模型、看指标与画图。')
-        can_do = ['分类建模（朴素贝叶斯、决策树、随机森林等 6 种）', '评估指标与混淆矩阵',
-                  '聚类分组（换一种视角看数据）', '画直方图 / 箱线图 / 散点图 / 热力图']
+        can_do = [f'分类建模（朴素贝叶斯、决策树、随机森林等 {_count_tools("classify")} 种）',
+                  f'评估指标与混淆矩阵（{_count_tools("evaluate")} 个评估工具）',
+                  f'聚类分组（K 均值 / 密度 / 层次，共 {_count_tools("cluster")} 种）',
+                  '画直方图 / 箱线图 / 散点图 / 热力图']
         cant_do = ['回归建模：目标列是类别，不是连续数值']
 
         flow += ['T05', 'T10', 'T13', 'T14']
@@ -108,7 +115,8 @@ def advise(meta: dict) -> dict:
     elif task == 'clustering' or not target:
         summary = (f'这是一份没有答案列的数据：{rows} 行 × {cols} 列，共 {len(feature_cols)} 个特征。'
                    '没有“标准答案”，做不了分类，但可以聚类分组、降维和画图。')
-        can_do = ['聚类分组（K 均值 / 密度聚类 / 层次聚类）', '轮廓系数评估分组质量',
+        can_do = [f'聚类分组（K 均值 / 密度聚类 / 层次聚类，共 {_count_tools("cluster")} 种）',
+                  '轮廓系数评估分组质量',
                   '主成分降维后画图', '画直方图 / 箱线图 / 散点图 / 热力图']
         cant_do = ['分类建模：没有目标列，不知道要预测什么',
                    '准确率 / 混淆矩阵：同上，没有答案可比']
@@ -130,9 +138,10 @@ def advise(meta: dict) -> dict:
             rng = f'（约 {col.min():.4g} ~ {col.max():.4g}，均值 {col.mean():.4g}）'
         summary = (f'这是一份回归型数据：{rows} 行 × {cols} 列，目标列「{target}」是连续数值{rng}。'
                    '系统目前只做分类、聚类与可视化，不能训练回归模型。')
-        can_do = ['聚类分组（把样本按特征分成若干群）', '画图看分布与相关性',
+        can_do = [f'聚类分组（把样本按特征分成若干群，共 {_count_tools("cluster")} 种）', '画图看分布与相关性',
                   '标准化 / 归一化 / 降维等预处理']
-        cant_do = ['分类建模：连续数值没有类别标签，会被系统拦下并给替代建议', '回归建模：工具集未提供']
+        cant_do = ['分类建模：连续数值没有类别标签，会被系统拦下并给替代建议',
+                   f'回归建模：注册表里 {len(list_tools())} 个工具没有回归类，做不了']
         flow += ['T02', 'T15', 'T18', 'T23']
         tips.append('想拿它练分类，需要另找一份带类别标签的数据；这份适合练聚类与画图。')
         sentences = [
