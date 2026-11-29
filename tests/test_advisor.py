@@ -35,6 +35,18 @@ def test_text_and_missing_columns_lead_flow():
                 assert advice['flow'].startswith('缺失值填充'), '填充必须排在第一步'
 
 
+def test_name_that_is_dataset_id_is_not_used_in_sentences(monkeypatch):
+    df = pd.DataFrame({'feature_1': [1, 2, 3, 4], 'feature_2': [2, 3, 4, 5],
+                       'churn': [0, 0, 1, 1]})
+    monkeypatch.setattr(advisor.dataset_manager, 'get_dataset', lambda _id: (df, None))
+    advice = advisor.advise({'dataset_id': 'u_ab0ab4818b', 'name': 'u_ab0ab4818b',
+                             'target_col': 'churn', 'task_type': 'classification'})
+    assert 'u_ab0ab4818b' not in ' '.join(advice['sentences'])
+    assert '这份数据' in advice['sentences'][0]
+    assert dataset_manager.display_name({'name': '鸢尾花 iris'}) == '鸢尾花 iris'
+    assert dataset_manager.display_name({'name': 'u_ab0ab4818b'}) == '未命名数据集'
+
+
 def test_clustering_advice_requires_standardization(monkeypatch):
     df = pd.DataFrame({'年龄': [20, 30, 40, 50, 60], '月消费': [1, 2, 300, 4, 5],
                        '偏好品类': ['A', 'A', 'B', 'B', 'C']})

@@ -11,10 +11,12 @@ from . import dataset_manager
 from .tool_registry import get_spec
 
 
-def _short_name(name: str) -> str:
-    """句子里的数据集名：去掉英文别名后缀，「鸢尾花 iris」→「鸢尾花」。"""
+def _short_name(meta: dict) -> str:
+    """句子里的数据集名：去掉英文别名后缀（「鸢尾花 iris」→「鸢尾花」），
+    名称若是数据标识则改用「这份」，避免出现「用 u_ab0ab4818b 数据」。"""
+    name = dataset_manager.display_name(meta, fallback='')
     parts = name.split()
-    return parts[0] if parts else name
+    return parts[0] if parts else '这份'
 
 
 def _names(tool_ids: list[str]) -> str:
@@ -45,7 +47,7 @@ def advise(meta: dict) -> dict:
     df, _ = dataset_manager.get_dataset(meta['dataset_id'])
     target = meta.get('target_col')
     task = meta.get('task_type')
-    short = _short_name(meta['name'])
+    short = _short_name(meta)
     rows, cols = df.shape
 
     feature_cols = [c for c in df.columns if c != target]
@@ -100,7 +102,7 @@ def advise(meta: dict) -> dict:
             f'用{short}数据跑随机森林，看看准确率怎么样',
             f'对{short}数据集，用朴素贝叶斯分类，给出精确率和召回率',
             f'{short}数据用决策树分类，画出混淆矩阵',
-            f'把{short}分成 3 类，和分类结果对照着看',
+            f'把{short}数据分成 3 类，和分类结果对照着看',
         ]
 
     elif task == 'clustering' or not target:
@@ -116,7 +118,7 @@ def advise(meta: dict) -> dict:
             tips.append(f'只有 {rows} 条样本，簇数不宜超过 3，否则每簇样本太少。')
         sentences = [
             f'{short}数据标准化后分成 3 类，看轮廓系数',
-            f'把{short}分成 4 类，画出聚类结果图',
+            f'把{short}数据分成 4 类，画出聚类结果图',
             f'{short}数据画个散点图，看看分布',
             f'{short}数据画个热力图，看看各特征之间的关系',
         ]
@@ -134,7 +136,7 @@ def advise(meta: dict) -> dict:
         flow += ['T02', 'T15', 'T18', 'T23']
         tips.append('想拿它练分类，需要另找一份带类别标签的数据；这份适合练聚类与画图。')
         sentences = [
-            f'把{short}分成 3 类，看看每一类有什么特点',
+            f'把{short}数据分成 3 类，看看每一类有什么特点',
             f'{short}数据画个散点图',
             f'{short}数据画个热力图，看看各特征之间的关系',
             f'{short}数据画个箱线图，看看有没有异常值',

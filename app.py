@@ -264,7 +264,7 @@ if not items:
 
 def label_of(record: dict) -> str:
     """数据集下拉项的显示文本，入库后自动切换时复用同一格式。"""
-    return (f"{record['name']}（{TASK_LABEL.get(record['task_type'], record['task_type'])}，"
+    return (f"{dataset_manager.display_name(record)}（{TASK_LABEL.get(record['task_type'], record['task_type'])}，"
             f"{record['n_samples']}×{record['n_features']}）")
 
 

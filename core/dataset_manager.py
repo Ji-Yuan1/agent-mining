@@ -325,3 +325,14 @@ def rename_dataset(dataset_id: str, new_name: str) -> dict:
         conn.execute('UPDATE datasets SET name = ? WHERE dataset_id = ?', (name, dataset_id))
     meta['name'] = name
     return meta
+
+
+_ID_LIKE = re.compile(r'^[ud]_[0-9a-f]{8,}$')
+
+
+def display_name(record: dict, fallback: str = '未命名数据集') -> str:
+    """显示用名称：历史记录里 name 被写成了数据集标识时，回退成「未命名数据集」。"""
+    name = str(record.get('name') or '').strip()
+    if not name or _ID_LIKE.match(name):
+        return fallback
+    return name
