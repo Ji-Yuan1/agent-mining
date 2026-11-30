@@ -188,6 +188,22 @@ def boot() -> None:
         st.session_state.setdefault('manual_result', None)
         st.session_state.setdefault('agent_result', None)
         st.session_state.setdefault('nl_text', '')
+        st.session_state.setdefault('active_dataset_id', None)
+
+
+def reset_page_state() -> None:
+    """清空步骤链、上一次结果与工具参数，保留数据集选择。
+
+    切换数据集时调用：上一个数据集编好的步骤链并不适用于新数据，留着会让人误以为
+    新数据能直接跑；工具参数里的列名勾选也来自旧数据的列，必须丢弃，否则选项对不上。
+    """
+    st.session_state['steps'] = []
+    st.session_state['manual_result'] = None
+    st.session_state['agent_result'] = None
+    st.session_state['plan_reasons'] = None
+    for key in [k for k in list(st.session_state.keys())
+                if k.startswith('param_') or k == 'example_pick']:
+        st.session_state.pop(key, None)
 
 
 def render_figure(path: str) -> None:
@@ -338,9 +354,24 @@ chosen_label = st.sidebar.selectbox('数据集', list(labels.keys()), key='datas
 meta = labels[chosen_label]
 dataset_id = meta['dataset_id']
 
+# 换了数据集就把上一个数据集留下的步骤链、结果与列名勾选清掉，避免串味
+switched_dataset = False
+if st.session_state.get('active_dataset_id') != dataset_id:
+    switched_dataset = st.session_state.get('active_dataset_id') is not None
+    st.session_state['active_dataset_id'] = dataset_id
+    if switched_dataset:
+        reset_page_state()
+        flash_message = (f"已切换到「{dataset_manager.display_name(meta)}」："
+                         f"上一个数据集的步骤链与结果已清空。")
+
 with st.sidebar:
     if flash_message:
         st.success(flash_message)
+    if st.button('🔄 刷新页面', use_container_width=True,
+                 help='清空步骤链、工具参数与上一次结果，回到干净状态；数据集选择保留。'):
+        reset_page_state()
+        st.session_state['flash_message'] = '已刷新：步骤链与结果已清空，可以重新开始。'
+        st.rerun()
     st.divider()
     with st.expander('上传 CSV 数据集'):
         upload = st.file_uploader('选择 CSV 文件', type=['csv'])
