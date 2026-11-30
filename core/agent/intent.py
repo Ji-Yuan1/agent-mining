@@ -24,6 +24,9 @@ ALGO_TERMS = {
     'T17': ['层次聚类', 'agglomerative'],
 }
 
+# 交叉验证是"评估方式"而不是模型线索，单独识别，避免和分类器被同一字段抢走
+CV_TERMS = ['交叉验证', 'k 折', 'k折', '轮流当测试集', '反复切分', '多次切分', 'cross validation']
+
 TASK_TERMS = {
     'classification': ['分类', '判别', '识别', '预测类别', '二分类', '多分类',
                        '预测', '会不会', '是否', '流失', '跑掉', '打标签', '归类', '哪些人'],
@@ -108,6 +111,14 @@ def parse(text: str) -> dict:
     # 这样“用决策树分类并画混淆矩阵”仍然走分类流程
     viz_terms = task_hits.pop('visualize', [])
 
+    # 交叉验证的识别要早于任务类型判定，它本身就是建模意图
+    cv_hit = _hits(lowered, CV_TERMS)
+    cv_folds = None
+    if cv_hit:
+        match = re.search(r'([0-9一二两三四五六七八九十]+)\s*折', lowered)
+        if match:
+            cv_folds = _to_int(match.group(1))
+
     task_type = 'unknown'
     # 显式说法优先：句子里明说「分成 N 类 / 聚类」就是聚类，明说图表类型且没有分类动词就是可视化。
     # 否则「把会员流失演示分成 3 类」会被 "流失" 这个分类词抢走，选配成分类器。
@@ -127,6 +138,9 @@ def parse(text: str) -> dict:
         task_type = priority[0][0]
     if task_type == 'unknown' and algorithm:
         task_type = 'clustering' if algorithm in ('T15', 'T16', 'T17') else 'classification'
+    # 「交叉验证」只有分类才有意义，它是明确建模信号，优先于"画图"这类弱信号
+    if task_type == 'unknown' and cv_hit:
+        task_type = 'classification'
     if task_type == 'unknown' and viz_terms:
         task_type = 'visualize'
 
@@ -187,6 +201,8 @@ def parse(text: str) -> dict:
         'normalize': bool(normalize_hit),
         'fill_missing': bool(missing_hit),
         'dimension': bool(dim_hit) or bool(n_components),
+        'cross_validate': bool(cv_hit),
+        'cv_folds': cv_folds,
         'ambiguous': ambiguous,
         'evidence': {
             'dataset_terms': [t for item in dataset_hits for t in item['terms']],
@@ -195,6 +211,7 @@ def parse(text: str) -> dict:
             'chart_terms': viz_terms,
             'metric_terms': metrics_hit,
             'plot_terms': plot_hit,
+            'cv_terms': cv_hit,
         },
     }
 
@@ -221,5 +238,8 @@ def describe(intent: dict) -> str:
         parts.append(f'簇数：{intent["n_clusters"]}')
     if intent['n_components']:
         parts.append(f'降维维数：{intent["n_components"]}')
+    if intent.get('cross_validate'):
+        folds = intent.get('cv_folds')
+        parts.append(f'交叉验证：{folds} 折' if folds else '交叉验证')
     parts.append('需要指标' if intent['need_metrics'] else '不需要指标')
     return '；'.join(parts)

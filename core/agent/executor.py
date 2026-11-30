@@ -109,6 +109,11 @@ def _algo_name(trace: list[dict]) -> str:
     for item in trace:
         if item['category'] == 'classify':
             return item['name']
+    # 只跑交叉验证时，具体分类器记在指标里，从那里取出来便于解释
+    for item in trace:
+        if item['tool_id'] == 'T25':
+            used = item.get('metrics', {}).get('cv_algorithm')
+            return f'{used}（交叉验证）' if used else '交叉验证'
     return '分类器'
 
 
@@ -136,6 +141,23 @@ def explain(result: dict, meta: dict, parsed: dict, plan: dict) -> list[str]:
         return lines
 
     lines.append(f'在数据集「{meta["name"]}」上按 {len(plan["steps"])} 步流程完成 {algo} 分析。')
+
+    cv_used = 'cv_accuracy_mean' in metrics
+    if cv_used:
+        folds = metrics.get('cv_folds', '若干')
+        mean = metrics['cv_accuracy_mean']
+        std = metrics['cv_accuracy_std']
+        lines.append(f'{folds} 折交叉验证：{metrics.get("cv_samples", "全部")} 条样本轮换切分，'
+                     f'每折当一次测试集，准确率均值 {mean:.2%}，标准差 {std:.2%}。')
+        if std <= 0.03:
+            lines.append('各折之间波动很小（标准差不超过 3 个百分点），说明这个准确率是稳定水平，'
+                         '不是某一划分碰巧抽到简单样本。')
+        elif std <= 0.08:
+            lines.append('各折之间有中等波动（标准差 3~8 个百分点），说明指标受具体划分影响明显，'
+                         '引用时应当带上区间，而不是只报一个数。')
+        else:
+            lines.append('各折之间波动很大（标准差超过 8 个百分点），说明样本量偏少或类别难以区分，'
+                         '单次划分的数字不足以作为结论。')
 
     if task == 'classification' and 'accuracy' in metrics:
         acc = metrics['accuracy']
@@ -186,5 +208,9 @@ def explain(result: dict, meta: dict, parsed: dict, plan: dict) -> list[str]:
     if any(word in parsed.get('text', '') for word in TREND_WORDS):
         lines.append('语句里提到趋势/以后，属时间序列预测，当前工具集只做分类、聚类与可视化，'
                      '不会给出未来走势；如需预测需要另接时序模型，这里的结论只描述当前数据。')
-    lines.append('说明：以上结论基于单次运行与默认参数，未做调参与交叉验证，用于验证流程而非替代人工判断。')
+    if cv_used:
+        lines.append('说明：本次用交叉验证做评估，指标来自多折轮换、未做超参数调优，'
+                     '用于判断模型稳定性而非替代人工判断。')
+    else:
+        lines.append('说明：以上结论基于单次运行与默认参数，未做调参与交叉验证，用于验证流程而非替代人工判断。')
     return lines

@@ -122,9 +122,17 @@ def build_plan(intent: dict, meta: dict) -> dict:
                 '没有类别标签，无法直接做分类任务。可以改用「聚类分组」让数据自动分组，'
                 '或用「画图看数据」先分析分布；如果确实需要分类，请先把目标列分成几个档（如 低/中/高）再上传'],
                 'supported': False}
+        chosen = algo if algo in {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'} else 'T08'
+        if intent.get('cross_validate'):
+            folds = intent.get('cv_folds') or 5
+            steps.append({'tool_id': 'T25', 'params': {'algo': chosen, 'folds': folds,
+                                                      'stratify': True, 'random_state': 42}})
+            reasons.append(f'语句要求交叉验证：用 {chosen} 把数据轮流切成 {folds} 折、每折当一次测试集，'
+                           '输出各折指标与均值±标准差；这一步自带建模，不需要再单独划分训练测试集')
+            return {'steps': steps, 'reasons': reasons, 'supported': True}
+
         steps.append({'tool_id': 'T05', 'params': {'test_size': 0.3, 'random_state': 42, 'stratify': True}})
         reasons.append('分类任务先划分训练集与测试集，固定随机种子保证可复现')
-        chosen = algo if algo in {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'} else 'T08'
         steps.append({'tool_id': chosen, 'params': {}})
         reasons.append(f'按算法线索选配分类器 {chosen}')
         steps.append({'tool_id': 'T13', 'params': {'average': 'macro'}})

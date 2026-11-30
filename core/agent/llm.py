@@ -16,7 +16,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .intent import ALGO_TERMS, CN_NUM, _hits, detect_datasets
+from .intent import (ALGO_TERMS, CN_NUM, CV_TERMS, NORMALIZE_TERMS, STANDARD_TERMS,
+                     _hits, detect_datasets)
 
 DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 DEFAULT_MODEL = 'gpt-4o-mini'
@@ -60,6 +61,8 @@ SYSTEM_PROMPT = """你是一个数据挖掘任务解析器，把用户的中文�
   "standardize": true/false,
   "normalize": true/false,
   "fill_missing": true/false,
+  "cross_validate": true/false,
+  "cv_folds": 整数或 null,
   "reason": "一句话说明你为什么这样判断"
 }
 
@@ -152,10 +155,29 @@ def _to_intent(obj: dict[str, Any], text: str) -> dict[str, Any] | None:
         datasets = [{'dataset_id': '', 'terms': [hint]}]
 
     tool_id = _algo_tool_id(str(obj.get('algorithm') or ''))
+    if tool_id and not _hits(text.lower(), ALGO_TERMS.get(tool_id, [])):
+        # 模型有时会"补"一个原句里根本没提的算法；原句找不到任何对应词就丢弃，
+        # 否则同一句话会因为模型自由发挥而选到不同分类器，破坏可复现性
+        tool_id = None
+
+    # 预处理开关同理：只认原句里真的出现过的词，不让模型凭印象打开
+    if not _hits(text.lower(), STANDARD_TERMS):
+        obj['standardize'] = False
+    if not _hits(text.lower(), NORMALIZE_TERMS):
+        obj['normalize'] = False
 
     n_clusters = _to_int(obj.get('n_clusters'))
     n_components = _to_int(obj.get('n_components'))
     need_metrics = bool(obj.get('need_metrics')) or task == 'classification'
+
+    # 交叉验证：模型没给时用规则兜底，避免"明明说了交叉验证却被漏掉"
+    cv_folds = _to_int(obj.get('cv_folds'))
+    if cv_folds is None:
+        match = re.search(r'([0-9一二两三四五六七八九十]+)\s*折', text)
+        if match:
+            raw = match.group(1)
+            cv_folds = int(raw) if raw.isdigit() else CN_NUM.get(raw)
+    cross_validate = bool(obj.get('cross_validate')) or bool(_hits(text.lower(), CV_TERMS))
 
     ambiguous = []
     if not datasets:
@@ -177,6 +199,8 @@ def _to_intent(obj: dict[str, Any], text: str) -> dict[str, Any] | None:
         'normalize': bool(obj.get('normalize')),
         'fill_missing': bool(obj.get('fill_missing')),
         'dimension': bool(obj.get('dimension')) or bool(n_components),
+        'cross_validate': cross_validate,
+        'cv_folds': cv_folds,
         'ambiguous': ambiguous,
         'source': 'llm',
         'evidence': {

@@ -25,7 +25,7 @@ from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import LabelEncoder, MinMaxScaler, StandardScaler
 from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -439,6 +439,40 @@ def visuals() -> None:
     guard('T24', '混淆矩阵图内数值与 sklearn 一致', check_confusion_plot)
 
 
+# ---------------- T25 交叉验证 ----------------
+def cross_validation() -> None:
+    df = iris()
+    ctx: dict = {'data': df, 'target': 'target'}
+    feats = [c for c in df.columns if c != 'target']
+
+    def check_folds():
+        out = step(ctx, 'T25', {'algo': 'T10', 'folds': 5, 'stratify': True, 'random_state': 42})
+        ref = cross_validate(RandomForestClassifier(n_estimators=100, max_depth=8, random_state=42),
+                             df[feats], df['target'],
+                             cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=42),
+                             scoring='accuracy')['test_score']
+        # 工具指标保留 4 位小数，容差取 1e-3
+        mean_ok = close(out['metrics']['cv_accuracy_mean'], float(np.mean(ref)), tol=1e-3)
+        fold_ok = len(out['data']) == 5
+        fig_ok, info = figure_nonblank(out['figure'])
+        return (mean_ok and fold_ok and fig_ok,
+                f'5 折均值 {out["metrics"]["cv_accuracy_mean"]:.4f} vs sklearn {np.mean(ref):.4f}；{info}')
+    guard('T25', '交叉验证各折均值与 sklearn 复算一致', check_folds)
+
+    def check_fallback():
+        small = pd.DataFrame({'a': list(range(10)),
+                              'target': [0] * 8 + [1, 1]})
+        out = invoke('T25', {'data': small, 'target': 'target'}, {'folds': 5, 'stratify': True})
+        return out['status'] == 'success' and '自动改为普通分折' in out['message'], out['message']
+    guard('T25', '某类样本少于折数时自动退回普通分折', check_fallback)
+
+    def check_reject():
+        tiny = pd.DataFrame({'a': [1, 2, 3, 4], 'target': [0, 1, 0, 1]})
+        out = invoke('T25', {'data': tiny, 'target': 'target'}, {'folds': 5})
+        return out['status'] == 'error' and '不够分' in out['message'], out['message']
+    guard('T25', '样本不足以分折时明确拒绝而非报底层异常', check_reject)
+
+
 def fig_info(text: str) -> str:
     return text
 
@@ -524,6 +558,7 @@ def main() -> None:
     specs = list_tools()
     print(f'共 {len(specs)} 个：', '、'.join(f'{s.tool_id}{s.name}' for s in specs))
     t01(); t02_t03(); t04(); t05(); t06(); classifiers(); clusters(); visuals()
+    cross_validation()
     dataset_layer(); agent_layer()
 
     total = len(ROWS)

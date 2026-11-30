@@ -1,2 +1,2 @@
 """工具包入口：导入各工具模块，使其注册到工具注册表。"""
-from . import preprocess, classify, cluster, visualize  # noqa: F401
+from . import preprocess, classify, cluster, evaluate, visualize  # noqa: F401

@@ -2,6 +2,10 @@
 
 纯本地规则，不调用任何在线接口，断网可用；输出只用于界面展示与示例句，
 不影响任何工具取值。判定依据全部来自真实读到的 DataFrame，不做猜测。
+
+advise() 支持传入当前步骤链（steps），从而：
+- 把已加入的步骤在推荐流程里标成"已完成"，不再重复建议；
+- 给出"下一步该做哪一步"，解决新手在手动模式里"打开 24 个工具不知道选哪个"的问题。
 """
 from __future__ import annotations
 
@@ -10,10 +14,25 @@ import pandas as pd
 from . import dataset_manager
 from .tool_registry import get_spec, list_tools
 
-
-def _count_tools(category: str) -> int:
-    """按工具注册表的真实条目计数，能力清单里的数字随之变化，不会写死。"""
-    return sum(1 for spec in list_tools() if spec.category == category)
+# 每一步"为什么要现在做"，用于手动流程里的下一步提示
+NEXT_WHY = {
+    'T01': '数据里有空白格子，多数模型遇到会直接报错，先补上',
+    'T02': '各列数值范围差得太多，不拉齐量纲，数值大的列会左右结果',
+    'T03': '把数值压到 0~1，方便比较不同列的变化幅度',
+    'T04': '模型只认数字，文字列必须先变成编号',
+    'T05': '分成训练集和测试集，才能检验模型在"没见过的数据"上的表现',
+    'T06': '特征太多时先合并成少数几列，画图和聚类都更清楚',
+    'T10': '先用随机森林跑一个稳定的基线，看看准确率大概什么水平',
+    'T13': '算出准确率、精确率、召回率与 F1，判断模型好不好',
+    'T14': '看具体哪些类别被分错了、错成了什么',
+    'T15': '把样本分成若干组，组内相似、组间不同',
+    'T18': '给分组结果打分，判断这次聚得好不好',
+    'T23': '把分组结果画出来，肉眼确认每一组是否真的分开了',
+    'T19': '看数值列的分布形态，先了解数据长什么样',
+    'T20': '看离散程度与异常值，确认有没有离谱的数据',
+    'T21': '看两个数值列之间有没有关系',
+    'T22': '一张图看所有数值列两两之间的相关程度',
+}
 
 
 def _short_name(meta: dict) -> str:
@@ -34,6 +53,23 @@ def _names(tool_ids: list[str]) -> str:
     return ' → '.join(labels)
 
 
+def _count_tools(category: str) -> int:
+    """按工具注册表的真实条目计数，能力清单里的数字随之变化，不会写死。"""
+    return sum(1 for spec in list_tools() if spec.category == category)
+
+
+# 推荐流程里的"槽位"与可替代工具：任一个加入步骤链，就认为该步已完成
+FLOW_EQUIV = {
+    'T10': {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'},   # 训练一个分类模型
+    'T15': {'T15', 'T16', 'T17'},                          # 聚类分组
+}
+
+
+def _exists(tool_id: str) -> bool:
+    """工具编号是否在注册表里，用于避免取名字时抛异常。"""
+    return any(spec.tool_id == tool_id for spec in list_tools())
+
+
 def _scale_needed(df: pd.DataFrame, cols: list[str]) -> tuple[bool, float]:
     """列与列取值范围相差 50 倍以上时，判定需要标准化（否则大数值列会主导距离）。"""
     spans = []
@@ -47,13 +83,17 @@ def _scale_needed(df: pd.DataFrame, cols: list[str]) -> tuple[bool, float]:
     return max(spans) / min(spans) >= 50, max(spans) / min(spans)
 
 
-def advise(meta: dict) -> dict:
-    """生成建议：结论、可做/不可做、推荐流程、示例句与注意事项。"""
+def advise(meta: dict, steps: list[str] | None = None) -> dict:
+    """生成建议：结论、可做/不可做、推荐流程、示例句与注意事项。
+
+    steps 为当前步骤链里已加入的工具编号（可含重复、可为空），用于标记已完成步骤。
+    """
     df, _ = dataset_manager.get_dataset(meta['dataset_id'])
     target = meta.get('target_col')
     task = meta.get('task_type')
     short = _short_name(meta)
     rows, cols = df.shape
+    done = set(steps or [])
 
     feature_cols = [c for c in df.columns if c != target]
     text_cols = [c for c in feature_cols if not pd.api.types.is_numeric_dtype(df[c])]
@@ -71,14 +111,19 @@ def advise(meta: dict) -> dict:
     if missing:
         flow.append('T01')
         shown_cols = '、'.join(missing_cols[:3])
-        tips.append(f'有 {missing} 处缺失值（{shown_cols}），第一步先「缺失值填充」，否则部分模型直接报错。')
+        if 'T01' in done:
+            tips.append(f'有 {missing} 处缺失值（{shown_cols}），步骤链里已加入「缺失值填充」，'
+                        '执行时确认它排在最前面即可。')
+        else:
+            tips.append(f'有 {missing} 处缺失值（{shown_cols}），第一步先「缺失值填充」，否则部分模型直接报错。')
     if text_cols:
         flow.append('T04')
         shown_cols = '、'.join(text_cols[:3])
-        tips.append(f'{len(text_cols)} 个文本列（{shown_cols}），必须先「类别编码」把文字变成数字，否则模型读不懂。')
-    if need_scale:
-        flow.append('T02')
-        tips.append(f'各列数值范围相差约 {span_ratio:.0f} 倍，先「标准化」，否则数值大的列会主导距离与聚类结果。')
+        if 'T04' in done:
+            tips.append(f'{len(text_cols)} 个文本列（{shown_cols}），步骤链里已加入「类别编码」，'
+                        '排在训练模型之前即可。')
+        else:
+            tips.append(f'{len(text_cols)} 个文本列（{shown_cols}），必须先「类别编码」把文字变成数字，否则模型读不懂。')
 
     if task == 'classification' and target in df.columns:
         series = df[target]
@@ -89,17 +134,29 @@ def advise(meta: dict) -> dict:
         summary = (f'这是一份分类数据：{rows} 行 × {cols} 列，目标列「{target}」有 {n_class} 个类别'
                    f'（{detail}）。适合训练分类模型、看指标与画图。')
         can_do = [f'分类建模（朴素贝叶斯、决策树、随机森林等 {_count_tools("classify")} 种）',
-                  f'评估指标与混淆矩阵（{_count_tools("evaluate")} 个评估工具）',
+                  f'评估指标、混淆矩阵与交叉验证（共 {_count_tools("evaluate")} 个）',
                   f'聚类分组（K 均值 / 密度 / 层次，共 {_count_tools("cluster")} 种）',
                   '画直方图 / 箱线图 / 散点图 / 热力图']
         cant_do = ['回归建模：目标列是类别，不是连续数值']
 
         flow += ['T05', 'T10', 'T13', 'T14']
+        if need_scale:
+            # 树模型（推荐流程里的随机森林）对量纲不敏感，标准化只作可选提示，不塞进流程
+            if 'T02' in done:
+                tips.append(f'各列数值范围相差约 {span_ratio:.0f} 倍，步骤链里已有「标准化」；'
+                            '对随机森林无影响，换 K 近邻 / SVM 时则是必需的。')
+            else:
+                tips.append(f'各列数值范围相差约 {span_ratio:.0f} 倍。推荐流程用随机森林，可以跳过标准化；'
+                            '若换成 K 近邻 / SVM / 逻辑回归，前面必须先加一步「标准化」。')
         if share >= 0.75:
             tips.append(f'类别不平衡：{counts.index[0]} 占 {share:.0%}，只看准确率会被多数类带偏，'
                         '重点看精确率、召回率与 F1。')
         if rows < 200:
-            tips.append(f'只有 {rows} 条样本，测试集很少，指标波动大，结论用于验证流程而非业务决策。')
+            tips.append(f'只有 {rows} 条样本，单次划分的测试集很少，指标波动大；'
+                        '可用「交叉验证 T25」看均值与标准差，结论用于验证流程而非业务决策。')
+        elif 'T25' not in done:
+            tips.append('想确认准确率不是"运气好"，可在结果之外再加一步「交叉验证 T25」：'
+                        '数据轮换切 5 折，每折当一次测试集，看均值与标准差。')
         if n_class > 2:
             tips.append(f'目标列是 {n_class} 类多分类，混淆矩阵会变成 {n_class}×{n_class}，看图时注意对角线。')
         if len(feature_cols) >= 30:
@@ -121,7 +178,10 @@ def advise(meta: dict) -> dict:
         cant_do = ['分类建模：没有目标列，不知道要预测什么',
                    '准确率 / 混淆矩阵：同上，没有答案可比']
         flow += ['T02', 'T15', 'T18', 'T23']
-        tips.append('聚类前务必「标准化」：否则数值大的列会主导距离，分组结果会失真。')
+        if 'T02' in done:
+            tips.append('步骤链里已加入「标准化」，聚类最依赖它，确认排在聚类之前。')
+        else:
+            tips.append('聚类前务必「标准化」：否则数值大的列会主导距离，分组结果会失真。')
         if rows < 100:
             tips.append(f'只有 {rows} 条样本，簇数不宜超过 3，否则每簇样本太少。')
         sentences = [
@@ -153,11 +213,34 @@ def advise(meta: dict) -> dict:
 
     flow = [tool_id for index, tool_id in enumerate(flow) if tool_id not in flow[:index]]
 
+    # 推荐流程逐项标注是否已加入，并给出下一步。
+    # 模型与聚类这两步是"槽位"：用户加了朴素贝叶斯，就等于完成了"训练模型"这一步，
+    # 不能因为推荐里写的是随机森林就继续让人再加一个模型。
+    flow_items = []
+    for tool_id in flow:
+        candidates = FLOW_EQUIV.get(tool_id, {tool_id})
+        used = next((tid for tid in candidates if tid in done), None)
+        try:
+            name = get_spec(used or tool_id).name
+        except KeyError:
+            name = used or tool_id
+        flow_items.append({'tool_id': tool_id, 'name': name, 'done': used is not None})
+
+    next_step = None
+    for item in flow_items:
+        if not item['done']:
+            next_step = {'tool_id': item['tool_id'], 'name': get_spec(item['tool_id']).name
+                         if _exists(item['tool_id']) else item['name'],
+                         'why': NEXT_WHY.get(item['tool_id'], '按推荐流程加入这一步')}
+            break
+
     return {
         'summary': summary,
         'can_do': can_do,
         'cant_do': cant_do,
         'flow': _names(flow),
+        'flow_items': flow_items,
+        'next_step': next_step,
         'sentences': sentences,
         'tips': tips,
         'task': task,

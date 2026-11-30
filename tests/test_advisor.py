@@ -47,6 +47,42 @@ def test_name_that_is_dataset_id_is_not_used_in_sentences(monkeypatch):
     assert dataset_manager.display_name({'name': 'u_ab0ab4818b'}) == '未命名数据集'
 
 
+def test_steps_mark_flow_done_and_point_to_next(monkeypatch):
+    """已加入的步骤要在推荐流程里标已完成，并把下一步指向第一个未做的。"""
+    df = pd.DataFrame({'年龄': [20, 30, 40, 50], '消费': [1.0, 2.0, None, 4.0],
+                       '是否续费': [0, 1, 0, 1]})
+    monkeypatch.setattr(advisor.dataset_manager, 'get_dataset', lambda _id: (df, None))
+    meta = {'dataset_id': 'x', 'name': '续费样例', 'target_col': '是否续费',
+            'task_type': 'classification'}
+
+    fresh = advisor.advise(meta)
+    assert fresh['next_step']['tool_id'] == 'T01', '有缺失值时第一步应是填充'
+    assert all(not item['done'] for item in fresh['flow_items'])
+
+    partial = advisor.advise(meta, ['T01'])
+    assert partial['next_step']['tool_id'] == 'T05'
+    done_map = {item['tool_id']: item['done'] for item in partial['flow_items']}
+    assert done_map['T01'] is True and done_map['T05'] is False
+    assert any('步骤链里已加入' in tip for tip in partial['tips']), '填充完成后不再重复"先做填充"'
+
+    finished = advisor.advise(meta, ['T01', 'T05', 'T10', 'T13', 'T14'])
+    assert finished['next_step'] is None
+
+
+def test_any_classifier_fills_the_model_slot(monkeypatch):
+    """推荐里写的是随机森林，但用户加的是朴素贝叶斯，也算"训练模型"这步完成。"""
+    df = pd.DataFrame({'a': [1.0, 2.0, 3.0, 4.0], 'b': [2.0, 3.0, 4.0, 5.0],
+                       'label': [0, 0, 1, 1]})
+    monkeypatch.setattr(advisor.dataset_manager, 'get_dataset', lambda _id: (df, None))
+    meta = {'dataset_id': 'x', 'name': '样例', 'target_col': 'label', 'task_type': 'classification'}
+
+    advice = advisor.advise(meta, ['T05', 'T08', 'T13', 'T14'])
+    model_slot = advice['flow_items'][1]
+    assert model_slot['done'] is True
+    assert model_slot['name'] == '朴素贝叶斯', '显示用户实际选的分类器，而不是推荐里的随机森林'
+    assert advice['next_step'] is None
+
+
 def test_capability_counts_come_from_tool_registry():
     from core.tool_registry import list_tools
 

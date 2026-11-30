@@ -51,6 +51,8 @@ CHOICE_LABELS = {
     'ward': '方差最小化合并（默认）', 'complete': '最长距离合并', 'average': '平均距离合并',
     'single': '最短距离合并',
     'pearson': '皮尔逊相关（看线性关系）', 'spearman': '斯皮尔曼相关（看大小顺序关系）',
+    'T07': 'K 近邻', 'T08': '朴素贝叶斯', 'T09': '决策树',
+    'T10': '随机森林（默认，最稳）', 'T11': '支持向量机', 'T12': '逻辑回归',
 }
 # 结果表里出现的离散取值，统一翻成中文
 VALUE_CN = {
@@ -65,6 +67,8 @@ VALUE_CN = {
     'k-means++': '智能选初始中心', 'random': '随机选初始中心',
     'ward': '方差最小化合并', 'complete': '最长距离合并', 'average': '平均距离合并', 'single': '最短距离合并',
     'pearson': '皮尔逊相关', 'spearman': '斯皮尔曼相关',
+    'T07': 'K 近邻', 'T08': '朴素贝叶斯', 'T09': '决策树',
+    'T10': '随机森林', 'T11': '支持向量机', 'T12': '逻辑回归',
 }
 # 参数名 → 中文（按「工具.参数」区分，因为同名参数在不同工具里意思不同）
 PARAM_LABELS = {
@@ -92,6 +96,8 @@ PARAM_LABELS = {
     'T22.method': '相关系数类型',
     'T23.x': '横轴列', 'T23.y': '纵轴列', 'T23.label_col': '分组标签列',
     'T24.normalize': '是否按比例显示',
+    'T25.algo': '用哪个分类器', 'T25.folds': '折数（把数据分成几份轮流当测试集）',
+    'T25.stratify': '分层分折（保持各折类别比例）', 'T25.random_state': '随机种子（固定后结果可复现）',
 }
 METRIC_LABELS = {
     'accuracy': '准确率（预测对的比例）', 'precision': '精确率（报"是"的里真是"是"的比例）',
@@ -108,6 +114,9 @@ METRIC_LABELS = {
     'column': '绘制列', 'group_by': '分组列', 'x': '横轴列', 'y': '纵轴列', 'hue': '着色列',
     'features': '参与计算的列数', 'method': '方法（距离或相关）', 'clusters': '图中分组数量',
     'inertia': '簇内平方和（越小越紧凑）', 'label_col': '标签列',
+    'cv_folds': '交叉验证折数', 'cv_algorithm': '每折用的算法', 'cv_samples': '参与交叉验证的样本数',
+    'cv_accuracy_mean': '各折准确率均值', 'cv_accuracy_std': '各折准确率标准差（越小越稳）',
+    'cv_f1_mean': '各折 F1 均值', 'cv_f1_std': '各折 F1 标准差（越小越稳）',
 }
 
 
@@ -166,6 +175,7 @@ TOOL_PLAIN = {
     'T22': '一张图看所有数值列两两之间的相关程度，颜色越深关系越强。',
     'T23': '把聚类分组结果画成散点图，直观查看每一组。',
     'T24': '把混淆矩阵画成图，颜色越深代表该组合的样本越多。',
+    'T25': '只切一次数据，准确率可能靠运气；把数据轮换切成 5 份、每份都当一次测试集，看平均分和波动幅度。',
 }
 
 
@@ -246,6 +256,50 @@ def render_result(result: dict, key: str) -> None:
             st.download_button('下载运行记录（JSON）', record.read_bytes(),
                                file_name=f'{run_id}.json', mime='application/json',
                                key=f'{key}_run_json')
+
+
+def render_advice(advice: dict, key: str, compact: bool = False) -> None:
+    """渲染数据集建议面板。
+
+    compact=True 用于手动流程：只留一句话结论、带勾的推荐流程、下一步该做哪一步与两条注意，
+    因为手动模式最需要回答的是"我现在该选哪个工具"。
+    """
+    st.write(advice['summary'])
+    if compact:
+        marks = []
+        for item in advice['flow_items']:
+            marks.append(f"✔ {item['name']}" if item['done'] else item['name'])
+        st.markdown('**推荐流程（✔ 表示已加入步骤链）**：' + ' → '.join(marks))
+        step = advice['next_step']
+        if step:
+            st.info(f"👉 **下一步建议**：{step['name']}（{step['tool_id']}）—— {step['why']}")
+        else:
+            st.success('推荐流程已全部加入步骤链，可以点「执行流程」看结果了。')
+        for tip in advice['tips'][:2]:
+            st.caption(f'· {tip}')
+        return
+
+    col_yes, col_no = st.columns(2)
+    with col_yes:
+        st.markdown('**可以做**')
+        for item in advice['can_do']:
+            st.write(f'- {item}')
+    with col_no:
+        st.markdown('**不建议做**')
+        for item in advice['cant_do']:
+            st.write(f'- {item}')
+    st.markdown(f'**推荐流程**：{advice["flow"]}')
+    if advice['tips']:
+        st.markdown('**注意事项**')
+        for tip in advice['tips']:
+            st.write(f'- {tip}')
+    st.markdown('**可以这么说（点右侧按钮自动填入下方输入框）**')
+    for index, sentence in enumerate(advice['sentences']):
+        col_text, col_use = st.columns([5, 1])
+        col_text.write(f'{index + 1}. {sentence}')
+        if col_use.button('用这句', key=f'{key}_advice_fill_{index}'):
+            st.session_state['nl_text'] = sentence
+            st.rerun()
 
 
 boot()
@@ -369,6 +423,9 @@ with st.sidebar:
 df, _ = dataset_manager.get_dataset(dataset_id)
 
 if mode == '手动流程':
+    manual_advice = advisor.advise(meta, [s['tool_id'] for s in st.session_state['steps']])
+    with st.expander('💡 AI 建议：这份数据该怎么编流程（本地分析，不联网）', expanded=True):
+        render_advice(manual_advice, 'manual', compact=True)
     left, right = st.columns([1, 1.2])
     with left:
         st.subheader('选择工具')
@@ -460,6 +517,14 @@ if mode == '手动流程':
             st.info('步骤链为空。不知道从哪开始？点下方「一键填入推荐流程」，'
                     '系统会按当前数据集自动生成"准备数据 → 训练模型 → 评估"的完整步骤；'
                     '也可以在左侧逐个挑选工具「加入步骤」。')
+        if meta['task_type'] == 'classification':
+            if st.button('＋ 加一步交叉验证（看指标稳不稳）',
+                         help='把数据轮换切成 5 折、每折轮流当测试集，输出均值±标准差；'
+                              '它与「训练测试划分 + 混淆矩阵」是两种做法，放在后面并列对照即可。'):
+                st.session_state['steps'].append(
+                    {'tool_id': 'T25', 'params': {'algo': 'T10', 'folds': 5,
+                                                  'stratify': True, 'random_state': 42}})
+                st.rerun()
         col_rec, col_a, col_b, col_c = st.columns(4)
         if col_rec.button('一键填入推荐流程', help='按当前数据集的任务类型，自动生成完整推荐步骤链'):
             intent = {'task_type': meta['task_type'], 'algorithm': None, 'datasets': [],
@@ -505,28 +570,7 @@ else:
                '选一句示例直接执行，也可以换成自己的说法。')
     picked_advice = advisor.advise(meta)
     with st.expander('💡 AI 建议：这份数据能做什么（本地分析，不联网）', expanded=True):
-        st.write(picked_advice['summary'])
-        col_yes, col_no = st.columns(2)
-        with col_yes:
-            st.markdown('**可以做**')
-            for item in picked_advice['can_do']:
-                st.write(f'- {item}')
-        with col_no:
-            st.markdown('**不建议做**')
-            for item in picked_advice['cant_do']:
-                st.write(f'- {item}')
-        st.markdown(f'**推荐流程**：{picked_advice["flow"]}')
-        if picked_advice['tips']:
-            st.markdown('**注意事项**')
-            for tip in picked_advice['tips']:
-                st.write(f'- {tip}')
-        st.markdown('**可以这么说（点右侧按钮自动填入下方输入框）**')
-        for index, sentence in enumerate(picked_advice['sentences']):
-            col_text, col_use = st.columns([5, 1])
-            col_text.write(f'{index + 1}. {sentence}')
-            if col_use.button('用这句', key=f'advice_fill_{index}'):
-                st.session_state['nl_text'] = sentence
-                st.rerun()
+        render_advice(picked_advice, 'nl')
 
     examples = [
         picked_advice['sentences'][0],
