@@ -93,7 +93,9 @@ def test_capability_counts_come_from_tool_registry():
     assert f'{n_cluster} 种' in advice['can_do'][2], '聚类数量应与注册表一致'
 
     reg = advisor.advise(_meta('california'))
-    assert f'{len(list_tools())} 个工具' in reg['cant_do'][1]
+    n_regression = sum(1 for spec in list_tools() if spec.category == 'regression')
+    assert f'{n_regression} 种' in reg['can_do'][0], '回归模型数量应与注册表一致'
+    assert '随机森林回归' in reg['flow'], '回归数据集应推荐回归流程'
 
 
 def test_clustering_advice_requires_standardization(monkeypatch):

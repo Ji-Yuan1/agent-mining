@@ -197,18 +197,21 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
         if col is not None and pd.api.types.is_numeric_dtype(col):
             rng = f'（约 {col.min():.4g} ~ {col.max():.4g}，均值 {col.mean():.4g}）'
         summary = (f'这是一份回归型数据：{rows} 行 × {cols} 列，目标列「{target}」是连续数值{rng}。'
-                   '系统目前只做分类、聚类与可视化，不能训练回归模型。')
-        can_do = [f'聚类分组（把样本按特征分成若干群，共 {_count_tools("cluster")} 种）', '画图看分布与相关性',
-                  '标准化 / 归一化 / 降维等预处理']
-        cant_do = ['分类建模：连续数值没有类别标签，会被系统拦下并给替代建议',
-                   f'回归建模：注册表里 {len(list_tools())} 个工具没有回归类，做不了']
-        flow += ['T02', 'T15', 'T18', 'T23']
-        tips.append('想拿它练分类，需要另找一份带类别标签的数据；这份适合练聚类与画图。')
+                   '适合训练回归模型预测数值，也能画图看分布与相关性。')
+        can_do = [f'回归建模（线性回归 / 随机森林回归，共 {_count_tools("regression")} 种）',
+                  '回归指标（MAE、RMSE、R²）与预测真实对比图',
+                  f'聚类分组（共 {_count_tools("cluster")} 种）', '画直方图 / 箱线图 / 散点图 / 热力图']
+        cant_do = ['分类建模：目标列是连续数值，没有类别标签，会被系统拦下并给替代建议']
+        flow += ['T05', 'T27', 'T28', 'T29']
+        if need_scale:
+            tips.append(f'各列数值范围相差约 {span_ratio:.0f} 倍。随机森林回归不受影响；'
+                        '若换成线性回归，量纲差大会让系数难以比较，建议先「标准化」。')
+        tips.append('回归不要看准确率：R² 越接近 1 越好，RMSE 与 MAE 越小越好，且与目标值同单位。')
         sentences = [
+            f'用随机森林回归预测{short}数据的目标值，给出 RMSE 和 R²',
+            f'对{short}数据做线性回归，看看预测效果',
             f'把{short}数据分成 3 类，看看每一类有什么特点',
-            f'{short}数据画个散点图',
             f'{short}数据画个热力图，看看各特征之间的关系',
-            f'{short}数据画个箱线图，看看有没有异常值',
         ]
 
     flow = [tool_id for index, tool_id in enumerate(flow) if tool_id not in flow[:index]]

@@ -268,9 +268,9 @@
     },
     {
       "tool": "智能体",
-      "item": "回归任务明确说明不支持",
+      "item": "回归语句自动跑通并给出 R² 与 RMSE",
       "ok": true,
-      "detail": "unsupported"
+      "detail": "success，R²=0.7755，RMSE=0.5428"
     }
   ]
 }

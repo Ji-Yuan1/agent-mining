@@ -19,6 +19,8 @@ ALGO_TERMS = {
     'T10': ['随机森林', 'randomforest', 'random forest'],
     'T11': ['支持向量机', 'svm', '支持向量'],
     'T12': ['逻辑回归', 'logistic'],
+    'T26': ['线性回归', 'linearregression', 'linear regression', '最小二乘'],
+    'T27': ['随机森林回归', 'randomforestregressor'],
     'T15': ['kmeans', 'k 均值', 'k均值', '均值聚类'],
     'T16': ['dbscan', '密度聚类'],
     'T17': ['层次聚类', 'agglomerative'],
@@ -31,7 +33,8 @@ TASK_TERMS = {
     'classification': ['分类', '判别', '识别', '预测类别', '二分类', '多分类',
                        '预测', '会不会', '是否', '流失', '跑掉', '打标签', '归类', '哪些人'],
     'clustering': ['聚类', '分群', '分组', '簇', '分成', '分为', '划分成', '几类', '分堆', '聚一聚'],
-    'regression': ['回归', '预测数值', '预测房价', '预测价格'],
+    'regression': ['回归', '预测数值', '预测房价', '预测价格', '预测销量',
+                   '房价', '价格', '销量', '连续数值'],
     'visualize': ['散点图', '散点', '直方图', '分布图', '分布', '箱线图', '箱型图', '热力图',
                   '相关性图', '相关性', '有没有关系', '关系', '柱状图', '饼图', '画图', '绘图',
                   '可视化', '画出来', '画个图', '画个', '出图'],
@@ -136,8 +139,18 @@ def parse(text: str) -> dict:
         # 取命中词最长的一类，避免“分成三类”被当作分类
         priority = sorted(task_hits.items(), key=lambda kv: max(len(t) for t in kv[1]), reverse=True)
         task_type = priority[0][0]
+        # 「预测房价」里“预测”只是通用动词、“房价”才是任务线索：两者同时命中时按回归处理
+        generic_pred = {'预测', '预测类别'}
+        if (task_type == 'classification' and 'regression' in task_hits
+                and set(task_hits['classification']) <= generic_pred):
+            task_type = 'regression'
     if task_type == 'unknown' and algorithm:
-        task_type = 'clustering' if algorithm in ('T15', 'T16', 'T17') else 'classification'
+        if algorithm in ('T15', 'T16', 'T17'):
+            task_type = 'clustering'
+        elif algorithm in ('T26', 'T27'):
+            task_type = 'regression'
+        else:
+            task_type = 'classification'
     # 「交叉验证」只有分类才有意义，它是明确建模信号，优先于"画图"这类弱信号
     if task_type == 'unknown' and cv_hit:
         task_type = 'classification'
@@ -195,7 +208,7 @@ def parse(text: str) -> dict:
         'algorithm': algorithm,
         'n_clusters': n_clusters,
         'n_components': n_components,
-        'need_metrics': bool(metrics_hit) or task_type == 'classification',
+        'need_metrics': bool(metrics_hit) or task_type in ('classification', 'regression'),
         'need_plot': bool(plot_hit) or bool(viz_terms) or task_type in ('clustering', 'visualize'),
         'standardize': bool(standard_hit),
         'normalize': bool(normalize_hit),

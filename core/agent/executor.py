@@ -1,6 +1,8 @@
 """执行编排与结果解释：串联解析、检索、选配与流程执行，用模板生成解释。"""
 from __future__ import annotations
 
+import pandas as pd
+
 from .. import dataset_manager
 from ..pipeline import Pipeline
 from ..tool_registry import get_spec
@@ -18,6 +20,21 @@ def _dataset_by_name(text: str) -> str | None:
         if len(name) >= 2 and name in lowered and len(name) > hit_len:
             hit, hit_len = item['dataset_id'], len(name)
     return hit
+
+
+def _dataset_profile(dataset_id: str) -> dict:
+    """给 AI 规划器的数据集概况：列名、类型、缺失数，保持紧凑以控制请求体积。"""
+    try:
+        df, _ = dataset_manager.get_dataset(dataset_id)
+    except (KeyError, FileNotFoundError, OSError):
+        return {}
+    return {
+        'n_samples': int(len(df)),
+        'columns': [{'name': col,
+                     'dtype': 'numeric' if pd.api.types.is_numeric_dtype(df[col]) else 'text',
+                     'missing': int(df[col].isna().sum())}
+                    for col in df.columns],
+    }
 
 
 def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
@@ -40,16 +57,13 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
 
     if parsed['task_type'] == 'unknown':
         hint = ('未能判断任务类型：这句话里没找到任务动作。可以说「用决策树分类，给出准确率」'
-                '「分成 3 类，看看每类长什么样」「画个散点图」这类带动作的说法；'
+                '「分成 3 类，看看每类长什么样」「预测房价」「画个散点图」这类带动作的说法；'
                 '动作词支持分类（分类、判别、预测、会不会…）、'
-                '聚类（聚类、分群、分成几类）、画图（散点图、直方图、热力图、画个图）。')
+                '聚类（聚类、分群、分成几类）、回归（预测房价、价格、销量这类连续数值）、'
+                '画图（散点图、直方图、热力图、画个图）。')
         if dataset_id:
             hint += '侧栏数据集已锁定，补上动作词即可直接执行。'
         return {**base, 'status': 'need_clarification', 'question': hint}
-
-    if parsed['task_type'] == 'regression':
-        return {**base, 'status': 'unsupported',
-                'question': '当前工具集覆盖分类、聚类与可视化，暂不支持回归建模；可改为分类任务或先做聚类分析。'}
 
     candidates = selector.score_datasets(parsed)
 
@@ -84,10 +98,35 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
     if not plan['supported']:
         return {**base, 'status': 'unsupported', 'question': plan['reasons'][0]}
 
+    # AI 规划：让大模型在工具目录内编排完整步骤链，规则模板只作兜底。
+    # 两道校验都过才采用：结构校验在 llm.plan 内（工具存在、参数合法），
+    # 顺序校验在这里（Pipeline.validate），任何一道不过就回退规则编排。
+    planner = 'rule'
+    if use_llm:
+        llm_steps = llm.plan(text, parsed, meta, _dataset_profile(dataset_id))
+        if llm_steps:
+            candidate = [{'tool_id': s['tool_id'], 'params': dict(s['params'])}
+                         for s in llm_steps]
+            if not Pipeline(dataset_id, candidate).validate():
+                plan = {'steps': candidate,
+                        'reasons': [s['why'] for s in llm_steps if s['why']],
+                        'supported': True}
+                planner = 'llm'
+    plan['planner'] = planner
+
     pipeline = Pipeline(dataset_id, plan['steps'], note=text)
     result = pipeline.run(save_record=save_record)
     specs = {spec.tool_id: spec.name for spec in [get_spec(s['tool_id']) for s in plan['steps']]}
     explanation = explain(result, meta, parsed, plan)
+    explainer = 'rule'
+    if use_llm and result['status'] == 'success':
+        # AI 解释：把真实指标与轨迹交给大模型写说明，写不出就沿用本地模板
+        task_label = {'classification': '分类', 'clustering': '聚类',
+                      'regression': '回归'}.get(parsed['task_type'], parsed['task_type'])
+        llm_lines = llm.explain(task_label, meta, result['metrics'], result['trace'])
+        if llm_lines:
+            explanation = llm_lines
+            explainer = 'llm'
 
     return {
         **base,
@@ -100,6 +139,8 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
         'metrics': result['metrics'],
         'figures': result['figures'],
         'explanation': explanation,
+        'planner': planner,
+        'explainer': explainer,
         'run_id': result.get('run_id', ''),
         'result': result,
     }
@@ -107,7 +148,7 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
 
 def _algo_name(trace: list[dict]) -> str:
     for item in trace:
-        if item['category'] == 'classify':
+        if item['category'] in ('classify', 'regression'):
             return item['name']
     # 只跑交叉验证时，具体分类器记在指标里，从那里取出来便于解释
     for item in trace:
@@ -181,6 +222,24 @@ def explain(result: dict, meta: dict, parsed: dict, plan: dict) -> list[str]:
             lines.append(f'测试集仅 {n_test} 条，指标波动较大，宜作为流程验证而非最终评估。')
         if not parsed.get('standardize') and algo in ('K 近邻', '支持向量机', '逻辑回归'):
             lines.append('该模型对特征尺度敏感，本次未做标准化，指标可能偏低于标准化后的结果。')
+
+    if task == 'regression' and 'r2' in metrics:
+        r2 = metrics['r2']
+        rmse = metrics['rmse']
+        mae = metrics['mae']
+        n_test = metrics.get('n_test', metrics.get('n_samples', 0))
+        lines.append(f'测试集 {n_test} 条样本，决定系数 R² 为 {r2:.4f}，'
+                     f'均方根误差 RMSE 为 {rmse:g}，平均绝对误差 MAE 为 {mae:g}。')
+        if r2 >= 0.8:
+            lines.append('R² 超过 0.8，说明特征能解释目标值的大部分变化，当前流程可作为基线。')
+        elif r2 >= 0.5:
+            lines.append('R² 处于中等水平，特征与目标确实有关但解释力度有限，'
+                         '可尝试增加特征或改用能拟合非线性的模型。')
+        else:
+            lines.append('R² 偏低，当前特征难以解释目标值的变化，建议先做特征相关性分析再建模。')
+        lines.append(f'RMSE 可理解为「预测值平均偏离真实值约 {rmse:g}」，与目标值的量级对比着看更有意义。')
+        if n_test and n_test < 50:
+            lines.append(f'测试集仅 {n_test} 条，指标波动较大，宜作为流程验证而非最终评估。')
 
     if task == 'clustering' and 'silhouette' in metrics:
         score = metrics['silhouette']

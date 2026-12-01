@@ -543,14 +543,16 @@ def agent_layer() -> None:
 
     def check_regression():
         res = executor.run_task('预测加州房价', save_record=False)
-        return res['status'] == 'unsupported', res['status']
+        m = res.get('metrics') or {}
+        ok = res['status'] == 'success' and 'r2' in m and 'rmse' in m
+        return ok, f'{res["status"]}，R²={m.get("r2")}，RMSE={m.get("rmse")}'
 
     guard('智能体', '任务书示例句解析出分类/朴素贝叶斯/鸢尾花', check_doc_example)
     guard('智能体', '任务书示例句的指标可由 sklearn 独立复算', check_doc_result)
     guard('智能体', '聚类语句自动选 3 簇并给轮廓系数', check_cluster_task)
     guard('智能体', '相关性语句自动选热力图与对应数据集', check_viz_task)
     guard('智能体', '缺数据集时要求澄清而不是瞎猜', check_missing_dataset)
-    guard('智能体', '回归任务明确说明不支持', check_regression)
+    guard('智能体', '回归语句自动跑通并给出 R² 与 RMSE', check_regression)
 
 
 def main() -> None:

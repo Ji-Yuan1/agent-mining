@@ -65,8 +65,23 @@ def build_plan(intent: dict, meta: dict) -> dict:
     reasons: list[str] = []
 
     if task == 'regression':
-        return {'steps': [], 'reasons': ['当前工具集覆盖分类、聚类与可视化，暂不支持回归建模'],
+        # 回归任务的目标列必须是连续数值；目标列是离散类别时更像分类数据，直接说明并给替代建议
+        if meta.get('task_type') == 'classification':
+            return {'steps': [], 'reasons': [
+                f'数据集「{meta.get("name")}」的目标列「{meta.get("target_col")}」是离散类别，'
+                '不适合预测连续数值。可以改用「分类」任务；确实要做回归，请换成目标列为连续数值的数据'],
                 'supported': False}
+        chosen = algo if algo in {'T26', 'T27'} else 'T27'
+        steps.append({'tool_id': 'T05',
+                      'params': {'test_size': 0.3, 'random_state': 42, 'stratify': False}})
+        reasons.append('回归任务先划分训练集与测试集；目标列是连续值，不做分层抽样')
+        steps.append({'tool_id': chosen, 'params': {}})
+        reasons.append(f'按算法线索选配回归模型 {chosen}；未指定时用随机森林回归作为基线')
+        steps.append({'tool_id': 'T28', 'params': {}})
+        reasons.append('计算 MAE、RMSE 与 R²，衡量预测值和真实值相差多少')
+        steps.append({'tool_id': 'T29', 'params': {}})
+        reasons.append('画预测值与真实值对比散点，点越贴近对角线说明预测越准')
+        return {'steps': steps, 'reasons': reasons, 'supported': True}
 
     if task == 'visualize':
         chart = intent.get('chart') or 'hist'

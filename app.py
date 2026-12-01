@@ -16,6 +16,23 @@ from core.agent import executor, llm, selector
 from core.pipeline import Pipeline
 from core.tool_registry import get_spec, list_tools
 
+
+def _require_streamlit_runtime() -> None:
+    """拦截 `python app.py` 直跑：Streamlit 页面必须经 streamlit run 启动才有 Web 服务。"""
+    try:
+        from streamlit.runtime.scriptrunner_utils.script_run_context import get_script_run_ctx
+        bare = get_script_run_ctx() is None
+    except ImportError:
+        return  # 版本差异取不到该入口时不拦截，交由 Streamlit 自身的提示处理
+    if bare:
+        print('\n[启动方式错误] 本页面是 Streamlit 应用，不能用 python app.py 直接运行。')
+        print('正确方式一：streamlit run app.py --server.port 7860')
+        print('正确方式二：双击项目根目录的 start.bat（自动启动并打开浏览器）')
+        sys.exit(0)
+
+
+_require_streamlit_runtime()
+
 st.set_page_config(page_title='数据挖掘自动化工具', layout='wide')
 
 # 界面语言统一为中文：框架自带的英文按钮与文件大小提示用样式替换/隐藏，不影响任何功能
@@ -30,8 +47,9 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-CATEGORY_OPTIONS = {'全部工具': None, '① 准备数据（清洗与转换）': 'preprocess', '② 训练分类模型': 'classify',
-                    '③ 聚类分组': 'cluster', '④ 评估效果': 'evaluate', '⑤ 画图看数据': 'visualize'}
+CATEGORY_OPTIONS = {'全部工具': None, '① 准备数据（清洗与转换）': 'preprocess',
+                    '② 训练分类模型': 'classify', '③ 回归预测模型': 'regression',
+                    '④ 聚类分组': 'cluster', '⑤ 评估效果': 'evaluate', '⑥ 画图看数据': 'visualize'}
 TASK_LABEL = {'classification': '分类', 'clustering': '聚类', 'regression': '回归'}
 
 # UI 层中文显示字典：只影响显示，不改变提交给核心层的任何取值
@@ -53,6 +71,7 @@ CHOICE_LABELS = {
     'pearson': '皮尔逊相关（看线性关系）', 'spearman': '斯皮尔曼相关（看大小顺序关系）',
     'T07': 'K 近邻', 'T08': '朴素贝叶斯', 'T09': '决策树',
     'T10': '随机森林（默认，最稳）', 'T11': '支持向量机', 'T12': '逻辑回归',
+    'T26': '线性回归', 'T27': '随机森林回归（默认，能拟合非线性）',
 }
 # 结果表里出现的离散取值，统一翻成中文
 VALUE_CN = {
@@ -69,6 +88,7 @@ VALUE_CN = {
     'pearson': '皮尔逊相关', 'spearman': '斯皮尔曼相关',
     'T07': 'K 近邻', 'T08': '朴素贝叶斯', 'T09': '决策树',
     'T10': '随机森林', 'T11': '支持向量机', 'T12': '逻辑回归',
+    'T26': '线性回归', 'T27': '随机森林回归',
 }
 # 参数名 → 中文（按「工具.参数」区分，因为同名参数在不同工具里意思不同）
 PARAM_LABELS = {
@@ -98,6 +118,8 @@ PARAM_LABELS = {
     'T24.normalize': '是否按比例显示',
     'T25.algo': '用哪个分类器', 'T25.folds': '折数（把数据分成几份轮流当测试集）',
     'T25.stratify': '分层分折（保持各折类别比例）', 'T25.random_state': '随机种子（固定后结果可复现）',
+    'T26.fit_intercept': '是否拟合截距',
+    'T27.n_estimators': '树的棵数', 'T27.max_depth': '每棵树的最大深度',
 }
 METRIC_LABELS = {
     'accuracy': '准确率（预测对的比例）', 'precision': '精确率（报"是"的里真是"是"的比例）',
@@ -117,6 +139,9 @@ METRIC_LABELS = {
     'cv_folds': '交叉验证折数', 'cv_algorithm': '每折用的算法', 'cv_samples': '参与交叉验证的样本数',
     'cv_accuracy_mean': '各折准确率均值', 'cv_accuracy_std': '各折准确率标准差（越小越稳）',
     'cv_f1_mean': '各折 F1 均值', 'cv_f1_std': '各折 F1 标准差（越小越稳）',
+    'mae': '平均绝对误差（越小越好，与目标同单位）', 'mse': '均方误差（越小越好）',
+    'rmse': '均方根误差（越小越好，与目标同单位）',
+    'r2': '决定系数 R²（越接近 1 越好，≤0 表示不如直接猜平均值）',
 }
 
 
@@ -176,6 +201,10 @@ TOOL_PLAIN = {
     'T23': '把聚类分组结果画成散点图，直观查看每一组。',
     'T24': '把混淆矩阵画成图，颜色越深代表该组合的样本越多。',
     'T25': '只切一次数据，准确率可能靠运气；把数据轮换切成 5 份、每份都当一次测试集，看平均分和波动幅度。',
+    'T26': '用一条直线（在高维里是平面）去拟合目标值，系数能直接说明每个特征加一分会让目标变多少。',
+    'T27': '多棵决策树各预测一个数再取平均，能拟合弯曲的非线性关系，比线性回归更灵活。',
+    'T28': '回归不能用准确率衡量：用平均绝对误差（MAE）、均方根误差（RMSE）看差多少，用 R² 看解释了多少变化。',
+    'T29': '把预测值和真实值画成散点，点越贴近对角虚线说明预测越准，偏离成扇形说明误差随数值变大。',
 }
 
 
@@ -455,12 +484,12 @@ df, _ = dataset_manager.get_dataset(dataset_id)
 
 if mode == '手动流程':
     manual_advice = advisor.advise(meta, [s['tool_id'] for s in st.session_state['steps']])
-    with st.expander('💡 AI 建议：这份数据该怎么编流程（本地分析，不联网）', expanded=True):
+    with st.expander('📊 数据诊断：这份数据该怎么编流程（本地规则分析，不联网）', expanded=True):
         render_advice(manual_advice, 'manual', compact=True)
     left, right = st.columns([1, 1.2])
     with left:
         st.subheader('选择工具')
-        st.caption('顺序建议：先「① 准备数据」→ 再「② 训练模型」或「③ 聚类」→ 接着「④ 评估」→ 最后「⑤ 画图」。'
+        st.caption('顺序建议：先「① 准备数据」→ 再「② 分类」/「③ 回归」/「④ 聚类」→ 接着「⑤ 评估」→ 最后「⑥ 画图」。'
                    '不知道怎么选？直接点右侧「一键填入推荐流程」。')
         category = st.selectbox('工具类别（按流程顺序排列）', list(CATEGORY_OPTIONS.keys()))
         tools = list_tools(CATEGORY_OPTIONS[category])
@@ -600,7 +629,7 @@ else:
     st.caption('不用挑工具：直接说你想做什么，智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释结果」。'
                '选一句示例直接执行，也可以换成自己的说法。')
     picked_advice = advisor.advise(meta)
-    with st.expander('💡 AI 建议：这份数据能做什么（本地分析，不联网）', expanded=True):
+    with st.expander('📊 数据诊断：这份数据能做什么（本地规则分析，不联网）', expanded=True):
         render_advice(picked_advice, 'nl')
 
     examples = [
@@ -635,8 +664,11 @@ else:
         st.caption('未检测到大模型接口密钥，当前只用本地规则解析；配置好后勾选上面的选项即可启用。')
 
     if st.button('执行', type='primary'):
-        st.session_state['agent_result'] = executor.run_task(
-            text, dataset_id if force_dataset else None, use_llm=use_llm)
+        # 大模型开启时最多要等三段网络调用（解析/规划/解释），给足视觉反馈避免像卡死
+        with st.spinner('正在执行：解析意图 → 检索数据集 → 规划流程 → 运行工具 → 生成解释'
+                        '（大模型模式下最长约 1 分钟，任一环节失败会自动回退本地规则）…'):
+            st.session_state['agent_result'] = executor.run_task(
+                text, dataset_id if force_dataset else None, use_llm=use_llm)
 
     result = st.session_state['agent_result']
     if result:
@@ -660,6 +692,9 @@ else:
         if result.get('plan'):
             st.markdown('**选配步骤**')
             st.write(result['plan_desc'])
+            planner_cn = ('大模型（在工具目录内编排）' if result.get('planner') == 'llm'
+                          else '本地规则模板')
+            st.caption('流程规划来源：' + planner_cn)
             st.dataframe(pd.DataFrame([{'理由': r} for r in result['plan']['reasons']]),
                          hide_index=True)
         if result['status'] == 'need_clarification':
@@ -669,6 +704,9 @@ else:
         else:
             render_result(result['result'], 'agent')
             st.markdown('**结果解释**')
+            explainer_cn = ('大模型（基于真实指标撰写，失败自动回退模板）'
+                            if result.get('explainer') == 'llm' else '本地模板（基于真实指标与阈值）')
+            st.caption('解释来源：' + explainer_cn)
             for line in result.get('explanation', []):
                 st.write(f'- {line}')
             if result.get('run_id'):

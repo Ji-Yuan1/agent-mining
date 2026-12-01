@@ -12,7 +12,7 @@ from .tool_registry import get_spec, invoke
 ROOT = Path(__file__).resolve().parent.parent
 RUN_DIR = ROOT / 'outputs' / 'runs'
 
-MODEL_TOOLS = {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'}
+MODEL_TOOLS = {'T07', 'T08', 'T09', 'T10', 'T11', 'T12', 'T26', 'T27'}
 
 
 class Pipeline:
@@ -48,7 +48,7 @@ class Pipeline:
                 problems.append(f'第 {index} 步为分类模型，但其前缺少训练测试划分（T05）')
             if tool_id in MODEL_TOOLS:
                 seen_model = True
-            if tool_id in ('T13', 'T14') and not seen_model:
+            if tool_id in ('T13', 'T14', 'T28') and not seen_model:
                 problems.append(f'第 {index} 步为评估工具，但其前缺少分类模型')
         return problems
 
