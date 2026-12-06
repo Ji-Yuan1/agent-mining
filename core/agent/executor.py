@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 
 from .. import dataset_manager
-from ..pipeline import Pipeline
+from ..pipeline import CLASSIFIER_TOOLS, CLUSTER_TOOLS, REGRESSION_TOOLS, Pipeline
 from ..tool_registry import get_spec
 from . import intent as intent_parser
 from . import llm
@@ -37,37 +37,134 @@ def _dataset_profile(dataset_id: str) -> dict:
     }
 
 
+def _completion_steps(parsed: dict, tool_ids: list[str]) -> list[dict]:
+    """给大模型编排的步骤链补必备收尾。
+
+    模型常只给"划分 + 模型"两步，跑完既没有指标也没有图，用户看到的就是"没有结果"。
+    这里按任务类型补齐：回归补 T28/T29，分类补 T13/T14（无交叉验证时），聚类补 T18/T23。
+    """
+    used = set(tool_ids)
+    extra: list[dict] = []
+    task = parsed.get('task_type')
+    if task == 'regression':
+        if 'T28' not in used:
+            extra.append({'tool_id': 'T28', 'params': {},
+                          'why': '补充回归指标（MAE、RMSE、R²），否则结果里没有可量化的结论'})
+        if 'T29' not in used:
+            extra.append({'tool_id': 'T29', 'params': {},
+                          'why': '补充预测值与真实值对比图，便于一眼看出预测偏差'})
+    elif task == 'classification' and not parsed.get('cross_validate'):
+        if 'T13' not in used:
+            extra.append({'tool_id': 'T13', 'params': {'average': 'macro'},
+                          'why': '补充分类指标（准确率、精确率、召回率、F1），让结果可量化'})
+        if not {'T14', 'T24'} & used:
+            extra.append({'tool_id': 'T14', 'params': {'normalize': False},
+                          'why': '补充混淆矩阵图，看清哪些类别被分错'})
+    elif task == 'clustering':
+        if 'T18' not in used:
+            extra.append({'tool_id': 'T18', 'params': {},
+                          'why': '补充轮廓系数，给聚类效果一个可比较的分数'})
+        if 'T23' not in used:
+            extra.append({'tool_id': 'T23', 'params': {'label_col': 'cluster'},
+                          'why': '补充聚类结果图，直观确认分组是否分开'})
+    return extra
+
+
+def _repair_steps(steps: list[dict]) -> tuple[list[dict], list[str]]:
+    """修补大模型编排里常见的顺序问题，避免整条计划直接作废。
+
+    - 交叉验证（T25）自带建模与指标，T13/T14/T24 没有预测结果可用，直接去掉；
+    - 模型前缺少训练测试划分时补上 T05；
+    - 评估/画图步骤找不到上游模型或聚类时去掉。
+    """
+    notes: list[str] = []
+    ids = [step['tool_id'] for step in steps]
+    if 'T25' in ids:
+        redundant = {'T13', 'T14', 'T24'}
+        if any(step['tool_id'] in redundant for step in steps):
+            steps = [step for step in steps if step['tool_id'] not in redundant]
+            notes.append('交叉验证已自带评估结果，去掉多余的分类指标/混淆矩阵步骤')
+
+    first_model = next((index for index, step in enumerate(steps)
+                        if step['tool_id'] in CLASSIFIER_TOOLS | REGRESSION_TOOLS), None)
+    if first_model is not None and 'T05' not in [s['tool_id'] for s in steps[:first_model]]:
+        tool_id = steps[first_model]['tool_id']
+        steps.insert(first_model, {'tool_id': 'T05',
+                                   'params': {'test_size': 0.3, 'random_state': 42,
+                                              'stratify': tool_id in CLASSIFIER_TOOLS}})
+        notes.append('模型前缺少训练测试划分，已自动补上 T05')
+
+    def _drop_without_upstream(target: set[str], requires: set[str]) -> list[dict]:
+        kept: list[dict] = []
+        seen = False
+        for step in steps:
+            if step['tool_id'] in requires:
+                seen = True
+            if step['tool_id'] in target and not seen:
+                notes.append(f'去掉缺少上游模型/聚类结果的步骤 {step["tool_id"]}')
+                continue
+            kept.append(step)
+        return kept
+
+    steps = _drop_without_upstream({'T13', 'T14', 'T24'}, CLASSIFIER_TOOLS)
+    steps = _drop_without_upstream({'T28', 'T29'}, REGRESSION_TOOLS)
+    steps = _drop_without_upstream({'T18', 'T23'}, CLUSTER_TOOLS)
+    return steps, notes
+
+
 def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
-             use_llm: bool = False) -> dict:
+             use_llm: bool = False, progress=None) -> dict:
     """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。
 
     use_llm 默认 False：程序化调用与测试一律走本地规则，避免隐式联网与不可复现。
     只有界面勾选「用大模型解析这句话」或脚本显式传 True 时才调用模型；
     调用失败、超时或输出不合法时静默回退规则，并在 parser 字段标明实际来源。
+    progress 为可选回调 progress(阶段, 进度比例, 说明)，供界面显示执行到哪一步。
     """
+    def report(stage: str, ratio: float, detail: str = '') -> None:
+        if progress:
+            progress(stage, ratio, detail)
+
+    report('解析意图', 0.05, '大模型正在理解这句话' if use_llm else '本地规则解析')
     parsed = None
     parser_name = 'rule'
+    llm_note = ''
     if use_llm:
         parsed = llm.parse(text)
         if parsed:
             parser_name = 'llm'
+            if parsed.get('task_type') == 'unknown':
+                # 模型没判断出任务类型时再用本地规则试一次：
+                # 规则能识别（如「把所有能做的都做一遍」）就用规则，避免明明有答案还反问用户
+                fallback = intent_parser.parse(text)
+                if fallback['task_type'] != 'unknown':
+                    parsed = fallback
+                    parser_name = 'rule'
+                    llm_note = '大模型未识别出任务类型，已改用本地规则解析'
     if not parsed:
         parsed = intent_parser.parse(text)
+    report('解析意图', 0.2, intent_parser.describe(parsed))
     base = {'intent': parsed, 'describe': intent_parser.describe(parsed), 'parser': parser_name}
+    # 回退是设计行为，但必须把「哪一段、为什么」交给界面，否则用户只会看到"没接上"
+    notes: list[str] = []
+    if use_llm and parser_name == 'rule':
+        notes.append('解析：' + (llm_note or llm.last_error() or '返回内容不合规'))
 
     if parsed['task_type'] == 'unknown':
-        hint = ('未能判断任务类型：这句话里没找到任务动作。可以说「用决策树分类，给出准确率」'
-                '「分成 3 类，看看每类长什么样」「预测房价」「画个散点图」这类带动作的说法；'
-                '动作词支持分类（分类、判别、预测、会不会…）、'
-                '聚类（聚类、分群、分成几类）、回归（预测房价、价格、销量这类连续数值）、'
-                '画图（散点图、直方图、热力图、画个图）。')
+        hint = ('未能判断任务类型：这句话里没找到任务动作。可以说「初步研究这份数据的数据特征」'
+                '「用决策树分类，给出准确率」「分成 3 类，看看每类长什么样」「预测房价」「画个散点图」这类带动作的说法；'
+                '动作词支持数据概览（数据特征、概况、了解一下、看看数据）、'
+                '分类（分类、判别、预测、会不会…）、聚类（聚类、分群、分成几类）、'
+                '回归（预测房价、价格、销量这类连续数值）、画图（散点图、直方图、热力图、画个图）。')
         if dataset_id:
             hint += '侧栏数据集已锁定，补上动作词即可直接执行。'
+        report('需要补充信息', 1.0, '这句话里没有可执行的任务动作')
         return {**base, 'status': 'need_clarification', 'question': hint}
 
-    candidates = selector.score_datasets(parsed)
-
+    # 侧栏勾选「强制使用」时直接用指定数据集，不做候选检索与打分
+    candidates: list[dict] = []
     if dataset_id is None:
+        candidates = selector.score_datasets(parsed)
         # 语句里直接点名了某个已入库数据集（例如上传后起的中文名）时优先采用，避免多余的追问
         named = _dataset_by_name(text)
         if named:
@@ -79,6 +176,7 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
                                'reasons': ['语句里点名了这个数据集']}] + [
                                   c for c in candidates if c['dataset_id'] != named]
         elif 'dataset' in parsed['ambiguous'] or not candidates or candidates[0]['score'] <= 0.5:
+            report('需要补充信息', 1.0, '还没有确定要分析的数据集')
             return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
                     'question': '请指明要分析的数据集，可使用内置数据集或先上传 CSV。'}
         else:
@@ -87,46 +185,80 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
     try:
         _, meta = dataset_manager.get_dataset(dataset_id)
     except (KeyError, FileNotFoundError) as exc:
+        report('需要补充信息', 1.0, f'数据集不可用：{exc}')
         return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
                 'question': f'数据集不可用：{exc}'}
 
     # 数据集定下来后回填到解析结果里，避免「线索：未指定」和「实际使用 xxx」看着矛盾
     base['describe'] = intent_parser.describe({**parsed, 'datasets': [
         {'dataset_id': '', 'terms': [meta['name']]}]})
+    report('检索数据集', 0.3, f'使用「{meta["name"]}」（{dataset_id}）')
 
     plan = selector.build_plan(parsed, meta)
     if not plan['supported']:
+        report('当前任务不受支持', 1.0, plan['reasons'][0])
         return {**base, 'status': 'unsupported', 'question': plan['reasons'][0]}
+
+    # full 是「按数据集类型自动规划」的宽泛请求：后续规划补全与结果解释
+    # 都按数据集的真实任务类型处理，否则分类指标不会被解释
+    effective_task = meta['task_type'] if parsed['task_type'] == 'full' else parsed['task_type']
+    plan_intent = {**parsed, 'task_type': effective_task,
+                   'full_flow': parsed['task_type'] == 'full'}
+    plan['task_type'] = effective_task
 
     # AI 规划：让大模型在工具目录内编排完整步骤链，规则模板只作兜底。
     # 两道校验都过才采用：结构校验在 llm.plan 内（工具存在、参数合法），
     # 顺序校验在这里（Pipeline.validate），任何一道不过就回退规则编排。
     planner = 'rule'
+    # 不区分任务类型：工具目录始终交给大模型，由它决定调用哪几个工具；
+    # 模型超时、输出不合法或顺序校验不过时，才回退本地编排（full 回退到完整流程模板）
     if use_llm:
-        llm_steps = llm.plan(text, parsed, meta, _dataset_profile(dataset_id))
+        report('规划流程', 0.35, '大模型正在从工具目录中挑选工具（这是最慢的一步）')
+        llm_steps = llm.plan(text, plan_intent, meta, _dataset_profile(dataset_id))
         if llm_steps:
             candidate = [{'tool_id': s['tool_id'], 'params': dict(s['params'])}
                          for s in llm_steps]
-            if not Pipeline(dataset_id, candidate).validate():
+            extra = _completion_steps(plan_intent, [s['tool_id'] for s in candidate])
+            candidate += [{'tool_id': s['tool_id'], 'params': dict(s['params'])} for s in extra]
+            candidate, repairs = _repair_steps(candidate)
+            problems = Pipeline(dataset_id, candidate).validate()
+            if not problems:
                 plan = {'steps': candidate,
-                        'reasons': [s['why'] for s in llm_steps if s['why']],
+                        'reasons': [s['why'] for s in llm_steps if s['why']]
+                                   + [s['why'] for s in extra],
                         'supported': True}
                 planner = 'llm'
+                notes.extend('规划：' + item for item in repairs)
+            else:
+                notes.append('规划：生成的步骤顺序不合法（' + problems[0] + '），已回退规则模板')
+        elif llm.last_error():
+            notes.append('规划：' + llm.last_error())
     plan['planner'] = planner
+    report('规划流程', 0.5, f"已生成 {len(plan['steps'])} 步流程（来源：{'大模型' if planner == 'llm' else '本地规则'}）")
 
     pipeline = Pipeline(dataset_id, plan['steps'], note=text)
-    result = pipeline.run(save_record=save_record)
+    result = pipeline.run(save_record=save_record, progress=progress)
     specs = {spec.tool_id: spec.name for spec in [get_spec(s['tool_id']) for s in plan['steps']]}
-    explanation = explain(result, meta, parsed, plan)
+    report('生成解释', 0.92, '大模型正在基于真实指标撰写说明' if use_llm else '本地模板生成说明')
+    explanation = explain(result, meta, plan_intent, plan)
     explainer = 'rule'
     if use_llm and result['status'] == 'success':
         # AI 解释：把真实指标与轨迹交给大模型写说明，写不出就沿用本地模板
-        task_label = {'classification': '分类', 'clustering': '聚类',
-                      'regression': '回归'}.get(parsed['task_type'], parsed['task_type'])
+        task_label = {'classification': '分类', 'clustering': '聚类', 'regression': '回归',
+                      'profile': '数据概览', 'visualize': '可视化'}.get(
+            effective_task, effective_task)
         llm_lines = llm.explain(task_label, meta, result['metrics'], result['trace'])
         if llm_lines:
             explanation = llm_lines
             explainer = 'llm'
+            if llm.last_error():
+                # 只丢掉部分句子：仍用模型说明，但把"哪几句被拦下"标出来
+                notes.append('解释：' + llm.last_error())
+        elif llm.last_error():
+            notes.append('解释：' + llm.last_error())
+
+    report('完成', 1.0, f"执行结束：{'成功' if result['status'] == 'success' else result['status']}，"
+                        f"共 {len(result.get('trace', []))} 步")
 
     return {
         **base,
@@ -141,6 +273,7 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
         'explanation': explanation,
         'planner': planner,
         'explainer': explainer,
+        'llm_error': '；'.join(notes),
         'run_id': result.get('run_id', ''),
         'result': result,
     }
@@ -150,12 +283,16 @@ def _algo_name(trace: list[dict]) -> str:
     for item in trace:
         if item['category'] in ('classify', 'regression'):
             return item['name']
+    # 聚类任务没有分类器，按实际用的聚类工具说，不能回退成「分类器」
+    for item in trace:
+        if item['category'] == 'cluster':
+            return f'{item["name"]}（聚类）'
     # 只跑交叉验证时，具体分类器记在指标里，从那里取出来便于解释
     for item in trace:
         if item['tool_id'] == 'T25':
             used = item.get('metrics', {}).get('cv_algorithm')
             return f'{used}（交叉验证）' if used else '交叉验证'
-    return '分类器'
+    return '模型'
 
 
 TREND_WORDS = ('趋势', '走向', '以后', '未来', '后续', '接下来', '走势')
@@ -174,6 +311,21 @@ def explain(result: dict, meta: dict, parsed: dict, plan: dict) -> list[str]:
     metrics = result['metrics']
     task = parsed['task_type']
     algo = _algo_name(result['trace'])
+
+    if task == 'profile':
+        rows = metrics.get('n_rows', 0)
+        cols = metrics.get('n_cols', 0)
+        lines.append(f'在数据集「{meta["name"]}」上输出 {cols} 列的特征概览：共 {rows} 行样本，'
+                     f'数值列 {metrics.get("n_numeric", 0)} 个、文本列 {metrics.get("n_text", 0)} 个，'
+                     f'缺失值 {metrics.get("n_missing", 0)} 处。')
+        if metrics.get('n_missing'):
+            lines.append('有缺失值：建模前先加「缺失值填充 T01」，否则多数模型会直接报错。')
+        if metrics.get('n_text'):
+            lines.append('有文本列：建模前先加「类别编码 T04」，把文字换成数字。')
+        lines.append('看完概览后按数据实况选下一步：要预测类别就做分类，要分组就做聚类，'
+                     '只想看形态就加画图；量纲差异大时先做标准化。')
+        lines.append('说明：概览只描述当前数据，不下结论；指标与建模结果需要另跑对应工具。')
+        return lines
 
     if task == 'visualize':
         chart = result['trace'][0]['name'] if result['trace'] else '图表'

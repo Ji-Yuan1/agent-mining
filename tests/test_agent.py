@@ -112,6 +112,109 @@ def test_hint_with_extra_suffix_still_scores():
         dataset_manager.delete_dataset(record['dataset_id'])
 
 
+def test_profile_request_runs_data_overview():
+    """「初步研究糖尿病的数据特征」这类最简单的探索问题，规则链路也要能落地。"""
+    from core.agent import intent
+
+    parsed = intent.parse('初步研究糖尿病的数据特征')
+    assert parsed['task_type'] == 'profile'
+    res = executor.run_task('初步研究糖尿病的数据特征', save_record=False)
+    assert res['status'] == 'success', res.get('question')
+    assert [step['tool_id'] for step in res['plan']['steps']] == ['T30']
+    assert res['metrics']['n_rows'] == 442
+    assert any('特征概览' in line for line in res['explanation'])
+
+
+def test_profile_does_not_steal_modeling_intent():
+    """句子里同时出现「特征」与建模动作时，仍按建模处理。"""
+    from core.agent import intent
+
+    assert intent.parse('用决策树分类，看哪些特征最重要')['task_type'] == 'classification'
+    assert intent.parse('画个图看看数据')['task_type'] == 'visualize'
+
+
+def test_distribution_wording_maps_to_histogram():
+    """「看看房价的分布」是画图需求，不能因为出现「房价」就跑成回归。"""
+    from core.agent import intent
+
+    parsed = intent.parse('看看加州房价的分布')
+    assert parsed['task_type'] == 'visualize'
+    assert parsed['chart'] == 'hist'
+    res = executor.run_task('看看加州房价的分布', save_record=False)
+    assert res['status'] == 'success'
+    assert [step['tool_id'] for step in res['plan']['steps']] == ['T19']
+
+
+def test_bare_noun_without_action_asks_back():
+    """只有名词没有动作（如「看看房价」）时先追问，不默默跑完整回归链。"""
+    res = executor.run_task('看看房价', save_record=False)
+    assert res['status'] == 'need_clarification'
+    assert '任务类型' in res['question']
+
+
+def test_clustering_explanation_names_cluster_tool():
+    """聚类任务的结论不能写成"完成 分类器 分析"。"""
+    res = executor.run_task('把鸢尾花分成 3 类，看看每一类长什么样', save_record=False)
+    assert res['status'] == 'success'
+    assert any('聚类' in line and '分类器' not in line for line in res['explanation'])
+
+
+def test_full_flow_request_plans_automatically():
+    """「做能做的所有数据挖掘工作」这类宽泛请求应按数据集类型自动规划，而不是反问。"""
+    from core.agent import intent
+
+    text = '对鸢尾花数据集做能做的所有数据挖掘工作和处理'
+    assert intent.parse(text)['task_type'] == 'full'
+    res = executor.run_task(text, save_record=False)
+    assert res['status'] == 'success', res.get('question')
+    ids = [step['tool_id'] for step in res['plan']['steps']]
+    assert ids[0] == 'T30'
+    assert 'T13' in ids and 'T14' in ids
+    assert res['metrics']['accuracy'] > 0
+    assert any('准确率' in line for line in res['explanation'])
+
+
+def test_common_processing_wording_plans_automatically():
+    """「做一些常见的处理」这类口语化宽泛说法应自动规划，而不是追问。"""
+    from core.agent import intent
+
+    text = '对这个鸢尾花数据集做一些常见的处理'
+    assert intent.parse(text)['task_type'] == 'full'
+    res = executor.run_task(text, save_record=False)
+    assert res['status'] == 'success', res.get('question')
+    assert res['plan']['steps'][0]['tool_id'] == 'T30'
+    assert 'accuracy' in res['metrics']
+
+
+def test_repair_steps_fixes_common_llm_order_mistakes():
+    """大模型编排常见错误应被确定性修补，而不是整条回退。"""
+    from core.agent import executor
+
+    steps = [
+        {'tool_id': 'T30', 'params': {}},
+        {'tool_id': 'T13', 'params': {}},  # 前面没有分类模型，预测结果不存在
+        {'tool_id': 'T10', 'params': {}},  # 前面没有训练测试划分
+    ]
+    repaired, notes = executor._repair_steps(steps)
+    ids = [step['tool_id'] for step in repaired]
+    assert 'T13' not in ids
+    assert ids.index('T05') < ids.index('T10')
+    assert notes
+
+
+def test_forced_dataset_skips_candidate_scoring(monkeypatch):
+    """勾选「强制使用侧栏数据集」时不应再做候选检索与打分。"""
+    from core.agent import selector
+
+    def boom(intent):
+        raise AssertionError('强制数据集时不应调用打分')
+
+    monkeypatch.setattr(selector, 'score_datasets', boom)
+    res = executor.run_task('对这份数据做一些常见的处理', dataset_id='iris', save_record=False)
+    assert res['status'] == 'success'
+    assert not res.get('candidates')
+
+
 def test_trend_wording_gets_honest_note():
     """语句要求「预判以后走向」时，结论里要说明时序预测不在范围内。"""
     res = executor.run_task('把鸢尾花分成 3 类，看看以后会不会变', save_record=False)

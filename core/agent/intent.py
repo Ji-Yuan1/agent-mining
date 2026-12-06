@@ -29,12 +29,23 @@ ALGO_TERMS = {
 # 交叉验证是"评估方式"而不是模型线索，单独识别，避免和分类器被同一字段抢走
 CV_TERMS = ['交叉验证', 'k 折', 'k折', '轮流当测试集', '反复切分', '多次切分', 'cross validation']
 
+# 明确的回归动作词：只有出现这些说法才直接跑回归，「房价」「价格」这类名词不够
+REGRESSION_VERBS = ['预测', '回归', '拟合', '估计', '估算', '推算', '预判', '预测数值']
+# 除「看看/看下」外的动作词：句子只由「看看 + 名词」构成时（如「看看房价」），
+# 说明不了要做预测还是只看分布，退回追问而不是直接跑一条 4 步回归链
+INTENT_ACTION_HINTS = ['研究', '分析', '预测', '回归', '拟合', '估计', '估算', '推算', '预判',
+                       '建模', '训练', '分类', '聚类', '画', '图', '指标', '结论', '评估',
+                       '对比', '建议', '解释', '给出', '挖掘']
+
 TASK_TERMS = {
     'classification': ['分类', '判别', '识别', '预测类别', '二分类', '多分类',
                        '预测', '会不会', '是否', '流失', '跑掉', '打标签', '归类', '哪些人'],
     'clustering': ['聚类', '分群', '分组', '簇', '分成', '分为', '划分成', '几类', '分堆', '聚一聚'],
     'regression': ['回归', '预测数值', '预测房价', '预测价格', '预测销量',
                    '房价', '价格', '销量', '连续数值'],
+    'profile': ['数据特征', '数据概览', '数据概况', '特征概览', '描述统计', '统计描述',
+                '数据结构', '数据情况', '基本信息', '初步研究', '初步了解', '了解一下',
+                '看看数据', '数据长什么样', '看懂数据', '了解数据', '特征', '概览', '概况'],
     'visualize': ['散点图', '散点', '直方图', '分布图', '分布', '箱线图', '箱型图', '热力图',
                   '相关性图', '相关性', '有没有关系', '关系', '柱状图', '饼图', '画图', '绘图',
                   '可视化', '画出来', '画个图', '画个', '出图'],
@@ -53,6 +64,16 @@ STANDARD_TERMS = ['标准化', 'z-score', 'zscore', '零均值', '统一量纲']
 NORMALIZE_TERMS = ['归一化', '缩放到', '0-1']
 MISSING_TERMS = ['缺失', '空值', '填补', '填充']
 DIM_TERMS = ['降维', '主成分', 'pca']
+
+# 宽泛的「全做」请求：没有具体任务动作时应自动规划完整流程，而不是反问用户
+FULL_TERMS = ['所有数据挖掘', '全部数据挖掘', '所有能做的', '能做的所有', '能做的都做',
+              '所有分析', '全部分析', '所有处理', '全部处理', '完整流程', '全流程',
+              '全套', '一条龙', '尽可能全面', '尽可能多', '都做一遍',
+              '常见处理', '常见的处理', '常规处理', '常规的处理', '一些处理', '一些常见的',
+              '数据处理', '数据预处理', '常见的数据挖掘', '常规的数据挖掘', '帮我处理一下']
+FULL_PATTERN = re.compile(
+    r'(?:所有|全部|各种|完整|全套|一条龙|尽可能|一些|常见|常规|基本|简单)'
+    r'.{0,10}(?:数据挖掘|分析|处理|工作|流程|步骤)')
 
 CN_NUM = {'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5,
           '六': 6, '七': 7, '八': 8, '九': 9, '十': 10}
@@ -129,7 +150,7 @@ def parse(text: str) -> dict:
         r'(?:分成|分为|聚成|划分成|归成)\s*[0-9一二两三四五六七八九十]+\s*(?:类|个簇|簇|组)', lowered)) \
         or '聚类' in lowered
     strong_chart = any(term in lowered for term in
-                       ('散点图', '散点', '直方图', '箱线图', '箱型图', '热力图', '相关性', '关系'))
+                       ('散点图', '散点', '直方图', '箱线图', '箱型图', '热力图', '相关性', '关系', '分布'))
     classify_verb = any(term in lowered for term in ('分类', '判别', '识别', '预测'))
     if strong_cluster:
         task_type = 'clustering'
@@ -139,6 +160,14 @@ def parse(text: str) -> dict:
         # 取命中词最长的一类，避免“分成三类”被当作分类
         priority = sorted(task_hits.items(), key=lambda kv: max(len(t) for t in kv[1]), reverse=True)
         task_type = priority[0][0]
+        # 「分类后看特征重要性」这类句子既有分类又有特征：有建模动作时建模优先，
+        # 概览只在没有建模意图时单独成任务
+        modeling = {'classification', 'clustering', 'regression'} & set(task_hits)
+        if task_type == 'profile' and modeling:
+            task_type = sorted(modeling, key=lambda k: max(len(t) for t in task_hits[k]), reverse=True)[0]
+        # 「画个图看看数据」明确要出图，按可视化处理，不要只给一张概览表
+        elif task_type == 'profile' and any(t in lowered for t in ('画个', '画出来', '绘图', '可视化')):
+            task_type = 'visualize'
         # 「预测房价」里“预测”只是通用动词、“房价”才是任务线索：两者同时命中时按回归处理
         generic_pred = {'预测', '预测类别'}
         if (task_type == 'classification' and 'regression' in task_hits
@@ -156,6 +185,19 @@ def parse(text: str) -> dict:
         task_type = 'classification'
     if task_type == 'unknown' and viz_terms:
         task_type = 'visualize'
+
+    # 「把所有能做的数据挖掘工作都做一遍」这类宽泛请求：没有具体任务动作，
+    # 标记为 full，由 selector 按数据集类型生成完整流程，不再反问用户
+    full_hit = _hits(lowered, FULL_TERMS)
+    if task_type == 'unknown' and (full_hit or FULL_PATTERN.search(lowered)):
+        task_type = 'full'
+
+    # 「看看房价」「价格怎么样」只有名词没有动作，直接跑一条 4 步回归链并不稳妥：
+    # 既没有预测/回归这类词、也没有任何分析方法时退回追问，让用户补一句想看什么
+    if (task_type == 'regression' and algorithm not in ('T26', 'T27')
+            and not _hits(lowered, REGRESSION_VERBS)
+            and not _hits(lowered, INTENT_ACTION_HINTS)):
+        task_type = 'unknown'
 
     chart = None
     if task_type == 'visualize':
@@ -208,8 +250,8 @@ def parse(text: str) -> dict:
         'algorithm': algorithm,
         'n_clusters': n_clusters,
         'n_components': n_components,
-        'need_metrics': bool(metrics_hit) or task_type in ('classification', 'regression'),
-        'need_plot': bool(plot_hit) or bool(viz_terms) or task_type in ('clustering', 'visualize'),
+        'need_metrics': bool(metrics_hit) or task_type in ('classification', 'regression', 'full'),
+        'need_plot': bool(plot_hit) or bool(viz_terms) or task_type in ('clustering', 'visualize', 'full'),
         'standardize': bool(standard_hit),
         'normalize': bool(normalize_hit),
         'fill_missing': bool(missing_hit),
@@ -225,6 +267,7 @@ def parse(text: str) -> dict:
             'metric_terms': metrics_hit,
             'plot_terms': plot_hit,
             'cv_terms': cv_hit,
+            'full_terms': full_hit,
         },
     }
 
@@ -232,7 +275,8 @@ def parse(text: str) -> dict:
 def describe(intent: dict) -> str:
     """把解析结果转成便于界面展示的一段话。"""
     task_label = {'classification': '分类', 'clustering': '聚类', 'regression': '回归',
-                  'visualize': '可视化', 'unknown': '未识别'}[intent['task_type']]
+                  'visualize': '可视化', 'profile': '数据概览', 'full': '全流程（自动规划）',
+                  'unknown': '未识别'}[intent['task_type']]
     algo = intent['algorithm'] or '未指定'
     if intent['algorithm']:
         try:

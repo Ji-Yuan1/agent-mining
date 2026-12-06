@@ -57,12 +57,75 @@ def score_datasets(intent: dict) -> list[dict]:
     return scored
 
 
+def _build_full_plan(intent: dict, meta: dict) -> dict:
+    """宽泛请求（「能做的都做一遍」）的完整流程：概览 → 预处理 → 建模 → 指标 → 图表。
+
+    用户没指定具体任务时，按数据集本身的任务类型走一条完整链路，
+    比反问「你想做什么」更符合自动化工具的预期，也不引入随机选择。
+    """
+    task = meta.get('task_type') or 'classification'
+    task_label = {'classification': '分类', 'clustering': '聚类', 'regression': '回归'}
+    steps: list[dict] = [{'tool_id': 'T30', 'params': {}}]
+    reasons: list[str] = [f'未指定具体任务，按数据集类型（{task_label.get(task, task)}）规划完整流程',
+                          '先用数据概览看清每列类型、缺失与取值范围']
+
+    text_cols, missing_total = probe(meta)
+    if missing_total > 0:
+        steps.append({'tool_id': 'T01', 'params': {'method': 'mean'}})
+        reasons.append(f'数据实况检测到 {missing_total} 处缺失值，先填充再建模')
+    if text_cols:
+        steps.append({'tool_id': 'T04', 'params': {'method': 'label'}})
+        reasons.append(f'含文本特征列（{"、".join(text_cols)}），先做标签编码')
+
+    algo = intent.get('algorithm')
+    if task == 'regression':
+        chosen = algo if algo in {'T26', 'T27'} else 'T27'
+        steps += [{'tool_id': 'T05', 'params': {'test_size': 0.3, 'random_state': 42, 'stratify': False}},
+                  {'tool_id': chosen, 'params': {}},
+                  {'tool_id': 'T28', 'params': {}},
+                  {'tool_id': 'T29', 'params': {}}]
+        reasons += ['回归任务划分训练集与测试集（连续目标不分层）',
+                    f'按算法线索选配回归模型 {chosen}',
+                    '计算 MAE、RMSE 与 R²',
+                    '画预测值与真实值对比图']
+    elif task == 'clustering':
+        chosen = algo if algo in {'T15', 'T16', 'T17'} else 'T15'
+        params = {'n_clusters': intent.get('n_clusters') or 3, 'random_state': 42} \
+            if chosen == 'T15' else {}
+        steps += [{'tool_id': 'T02', 'params': {}},
+                  {'tool_id': chosen, 'params': params},
+                  {'tool_id': 'T18', 'params': {}},
+                  {'tool_id': 'T23', 'params': {'label_col': 'cluster'}}]
+        reasons += ['聚类对特征尺度敏感，先做标准化',
+                    f'按算法线索选配聚类工具 {chosen}',
+                    '用轮廓系数衡量簇结构',
+                    '输出聚类结果图']
+    else:
+        chosen = algo if algo in {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'} else 'T10'
+        steps += [{'tool_id': 'T02', 'params': {}},
+                  {'tool_id': 'T05', 'params': {'test_size': 0.3, 'random_state': 42, 'stratify': True}},
+                  {'tool_id': chosen, 'params': {}},
+                  {'tool_id': 'T13', 'params': {'average': 'macro'}},
+                  {'tool_id': 'T14', 'params': {'normalize': False}},
+                  {'tool_id': 'T22', 'params': {'method': 'pearson'}}]
+        reasons += ['先标准化，避免量纲影响距离类模型',
+                    '划分训练集与测试集，固定随机种子保证可复现',
+                    f'按算法线索选配分类器 {chosen}（未指定时用随机森林作基线）',
+                    '输出准确率、精确率、召回率与 F1',
+                    '输出混淆矩阵，查看各类别误判',
+                    '输出特征相关性热力图，辅助判断特征之间的关系']
+    return {'steps': steps, 'reasons': reasons, 'supported': True}
+
+
 def build_plan(intent: dict, meta: dict) -> dict:
     """按任务类型与线索生成步骤链，返回步骤、理由与是否受支持。"""
     task = intent['task_type']
     algo = intent['algorithm']
     steps: list[dict] = []
     reasons: list[str] = []
+
+    if task == 'full':
+        return _build_full_plan(intent, meta)
 
     if task == 'regression':
         # 回归任务的目标列必须是连续数值；目标列是离散类别时更像分类数据，直接说明并给替代建议
@@ -81,6 +144,11 @@ def build_plan(intent: dict, meta: dict) -> dict:
         reasons.append('计算 MAE、RMSE 与 R²，衡量预测值和真实值相差多少')
         steps.append({'tool_id': 'T29', 'params': {}})
         reasons.append('画预测值与真实值对比散点，点越贴近对角线说明预测越准')
+        return {'steps': steps, 'reasons': reasons, 'supported': True}
+
+    if task == 'profile':
+        steps.append({'tool_id': 'T30', 'params': {}})
+        reasons.append('先逐列看类型、缺失与取值范围，确认这份数据长什么样，再决定用哪种方法')
         return {'steps': steps, 'reasons': reasons, 'supported': True}
 
     if task == 'visualize':
