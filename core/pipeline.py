@@ -12,7 +12,14 @@ from .tool_registry import get_spec, invoke
 ROOT = Path(__file__).resolve().parent.parent
 RUN_DIR = ROOT / 'outputs' / 'runs'
 
-MODEL_TOOLS = {'T07', 'T08', 'T09', 'T10', 'T11', 'T12', 'T26', 'T27'}
+CLASSIFIER_TOOLS = {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'}
+REGRESSION_TOOLS = {'T26', 'T27'}
+CLUSTER_TOOLS = {'T15', 'T16', 'T17'}
+MODEL_TOOLS = CLASSIFIER_TOOLS | REGRESSION_TOOLS
+# 这几类工具自身不产出预测/标签，依赖上游步骤写进上下文，顺序错了只能拿到内部键名
+NEEDS_CLASSIFIER = {'T13', 'T14', 'T24'}
+NEEDS_REGRESSOR = {'T28', 'T29'}
+NEEDS_CLUSTER = {'T18', 'T23'}
 
 
 class Pipeline:
@@ -36,20 +43,34 @@ class Pipeline:
         return self
 
     def validate(self) -> list[str]:
-        """前置校验：建模前必须有训练测试划分，评估前必须有预测结果。"""
-        problems = []
+        """前置校验：模型要有训练测试划分，评估与画图类工具要有上游产出的预测或簇标签。
+
+        只校验顺序（不读数据），保证报错在运行前给出，且是中文说明而不是内部键名
+        （如 'pred/y_true'、'labels'）。
+        """
+        problems: list[str] = []
         seen_split = False
-        seen_model = False
+        seen_classifier = False
+        seen_regressor = False
+        seen_cluster = False
         for index, step in enumerate(self.steps, start=1):
             tool_id = step['tool_id']
+            if tool_id in MODEL_TOOLS and not seen_split:
+                problems.append(f'第 {index} 步为模型，但其前缺少训练测试划分（T05）')
+            if tool_id in NEEDS_CLASSIFIER and not seen_classifier:
+                problems.append(f'第 {index} 步需要分类模型的预测结果，但其前没有分类模型（T07~T12）')
+            if tool_id in NEEDS_REGRESSOR and not seen_regressor:
+                problems.append(f'第 {index} 步需要回归模型的预测值，但其前没有回归模型（T26/T27）')
+            if tool_id in NEEDS_CLUSTER and not seen_cluster:
+                problems.append(f'第 {index} 步需要聚类标签，但其前没有聚类步骤（T15~T17）')
             if tool_id == 'T05':
                 seen_split = True
-            if tool_id in MODEL_TOOLS and not seen_split:
-                problems.append(f'第 {index} 步为分类模型，但其前缺少训练测试划分（T05）')
-            if tool_id in MODEL_TOOLS:
-                seen_model = True
-            if tool_id in ('T13', 'T14', 'T28') and not seen_model:
-                problems.append(f'第 {index} 步为评估工具，但其前缺少分类模型')
+            if tool_id in CLASSIFIER_TOOLS:
+                seen_classifier = True
+            if tool_id in REGRESSION_TOOLS:
+                seen_regressor = True
+            if tool_id in CLUSTER_TOOLS:
+                seen_cluster = True
         return problems
 
     def to_dict(self) -> dict:
@@ -69,8 +90,12 @@ class Pipeline:
         data = json.loads(Path(path).read_text(encoding='utf-8'))
         return cls(data['dataset_id'], data.get('steps', []), data.get('note', ''))
 
-    def run(self, save_record: bool = True) -> dict:
-        """按步骤链依次调用工具，汇总指标、图表与执行轨迹，并按需落运行记录。"""
+    def run(self, save_record: bool = True, progress=None) -> dict:
+        """按步骤链依次调用工具，汇总指标、图表与执行轨迹，并按需落运行记录。
+
+        progress 为可选的进度回调 progress(阶段, 进度比例, 说明)，
+        用于界面展示「执行到第几步」，不影响命令行与测试调用。
+        """
         if not self.steps:
             return {'status': 'error', 'message': '步骤链为空：请先加入至少一个工具步骤再执行',
                     'trace': [], 'metrics': {}, 'figures': []}
@@ -83,9 +108,13 @@ class Pipeline:
         trace: list[dict] = []
         figures: list[str] = []
         metrics: dict = {}
+        total = len(self.steps)
 
         for index, step in enumerate(self.steps, start=1):
             spec = get_spec(step['tool_id'])
+            if progress:
+                progress('运行工具', 0.5 + 0.4 * (index - 1) / total,
+                         f'第 {index}/{total} 步：{spec.name}（{spec.tool_id}）')
             started = time.perf_counter()
             out = invoke(step['tool_id'], ctx, step.get('params'))
             elapsed = round(time.perf_counter() - started, 3)

@@ -73,3 +73,35 @@ def test_cluster_only_flow_has_no_order_warning():
     dataset_manager.ensure_builtin()
     out = Pipeline('iris').add_step('T02').add_step('T15').add_step('T18').run(save_record=False)
     assert out['warnings'] == []
+
+
+def test_evaluate_and_plot_steps_require_upstream_context():
+    """评估/画图类工具缺上游时，应在运行前给出中文提示，而不是内部键名 pred/y_true、labels。"""
+    dataset_manager.ensure_builtin()
+    cases = {
+        'T29': '回归模型',
+        'T24': '分类模型',
+        'T18': '聚类步骤',
+    }
+    for tool_id, expect in cases.items():
+        out = Pipeline('iris').add_step(tool_id).run(save_record=False)
+        assert out['status'] == 'error'
+        assert expect in out['message'], out['message']
+        assert 'pred/y_true' not in out['message']
+        assert out['trace'] == []
+
+
+def test_split_with_missing_target_skips_stratify():
+    """目标列带空值时应自动取消分层并提示补缺失值，而不是抛 Input y contains NaN。"""
+    import pandas as pd
+
+    df = pd.DataFrame({'a': list(range(10)), 'target': [0, 1] * 4 + [0, None]})
+    record = dataset_manager.save_dataset(df.to_csv(index=False).encode('utf-8'),
+                                          'nan_split.csv', '空标签划分集', 'target')
+    try:
+        out = Pipeline(record['dataset_id']).add_step('T05').run(save_record=False)
+        assert out['status'] == 'success', out['message']
+        assert out['metrics']['stratified'] is False
+        assert '缺失值填充' in out['trace'][0]['message']
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])
