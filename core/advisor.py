@@ -131,7 +131,8 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
         n_class = int(counts.size)
         share = float(counts.iloc[0] / counts.sum()) if counts.sum() else 0
         detail = '、'.join(f'{k} {int(v)} 条' for k, v in counts.items())
-        summary = (f'这是一份分类数据：{rows} 行 × {cols} 列，目标列「{target}」有 {n_class} 个类别'
+        summary = (f'这是一份分类数据：{rows} 行 × {cols} 列'
+                   f'（{len(feature_cols)} 个特征 + 目标列），目标列「{target}」有 {n_class} 个类别'
                    f'（{detail}）。适合训练分类模型、看指标与画图。')
         can_do = [f'分类建模（朴素贝叶斯、决策树、随机森林等 {_count_tools("classify")} 种）',
                   f'评估指标、混淆矩阵与交叉验证（共 {_count_tools("evaluate")} 个）',
@@ -170,7 +171,7 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
         ]
 
     elif task == 'clustering' or not target:
-        summary = (f'这是一份没有答案列的数据：{rows} 行 × {cols} 列，共 {len(feature_cols)} 个特征。'
+        summary = (f'这是一份没有答案列的数据：{rows} 行 × {cols} 列，共 {len(feature_cols)} 个特征（全部用于聚类或降维）。'
                    '没有“标准答案”，做不了分类，但可以聚类分组、降维和画图。')
         can_do = [f'聚类分组（K 均值 / 密度聚类 / 层次聚类，共 {_count_tools("cluster")} 种）',
                   '轮廓系数评估分组质量',
@@ -196,7 +197,8 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
         rng = ''
         if col is not None and pd.api.types.is_numeric_dtype(col):
             rng = f'（约 {col.min():.4g} ~ {col.max():.4g}，均值 {col.mean():.4g}）'
-        summary = (f'这是一份回归型数据：{rows} 行 × {cols} 列，目标列「{target}」是连续数值{rng}。'
+        summary = (f'这是一份回归型数据：{rows} 行 × {cols} 列'
+                   f'（{len(feature_cols)} 个特征 + 目标列），目标列「{target}」是连续数值{rng}。'
                    '适合训练回归模型预测数值，也能画图看分布与相关性。')
         can_do = [f'回归建模（线性回归 / 随机森林回归，共 {_count_tools("regression")} 种）',
                   '回归指标（MAE、RMSE、R²）与预测真实对比图',

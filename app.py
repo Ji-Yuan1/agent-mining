@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -11,7 +12,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from core import advisor, dataset_manager
+from core import advisor, compare as compare_core, dataset_manager
 from core.agent import executor, llm, selector
 from core.pipeline import Pipeline
 from core.tool_registry import get_spec, list_tools
@@ -47,10 +48,18 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-CATEGORY_OPTIONS = {'全部工具': None, '① 准备数据（清洗与转换）': 'preprocess',
+CATEGORY_OPTIONS = {'全部工具': None, '⓪ 了解数据（特征概览）': 'profile',
+                    '① 准备数据（清洗与转换）': 'preprocess',
                     '② 训练分类模型': 'classify', '③ 回归预测模型': 'regression',
                     '④ 聚类分组': 'cluster', '⑤ 评估效果': 'evaluate', '⑥ 画图看数据': 'visualize'}
 TASK_LABEL = {'classification': '分类', 'clustering': '聚类', 'regression': '回归'}
+
+# 勾选标记用内联 SVG 矢量图实现，避免符号字符在不同系统上被渲染成 emoji
+CHECK_ICON_SVG = (
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#16a34a" '
+    'stroke-width="3" stroke-linecap="round" stroke-linejoin="round" '
+    'style="vertical-align:-1px" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+)
 
 # UI 层中文显示字典：只影响显示，不改变提交给核心层的任何取值
 CHOICE_LABELS = {
@@ -78,6 +87,7 @@ VALUE_CN = {
     'true': '是', 'false': '否', 'none': '无', '': '（自动）',
     'success': '成功', 'error': '失败', 'need_clarification': '需要补充信息',
     'unsupported': '暂不支持', 'classification': '分类', 'clustering': '聚类', 'regression': '回归',
+    'visualize': '可视化', 'profile': '数据概览', '数值': '数值', '文字': '文字',
     'mean': '均值', 'median': '中位数', 'mode': '众数', 'constant': '固定常数',
     'label': '标签编码', 'onehot': '独热编码', 'gini': '基尼系数', 'entropy': '信息熵',
     'macro': '宏平均', 'weighted': '加权平均', 'micro': '微平均', 'matrix': '数值矩阵', 'figure': '图片',
@@ -135,6 +145,8 @@ METRIC_LABELS = {
     'min_samples': '核心点最少邻居数', 'random_state': '随机种子', 'bins': '分箱数',
     'column': '绘制列', 'group_by': '分组列', 'x': '横轴列', 'y': '纵轴列', 'hue': '着色列',
     'features': '参与计算的列数', 'method': '方法（距离或相关）', 'clusters': '图中分组数量',
+    'n_rows': '样本行数', 'n_cols': '列数（含目标列）', 'n_numeric': '数值列数',
+    'n_text': '文本列数', 'n_missing': '缺失值总数',
     'inertia': '簇内平方和（越小越紧凑）', 'label_col': '标签列',
     'cv_folds': '交叉验证折数', 'cv_algorithm': '每折用的算法', 'cv_samples': '参与交叉验证的样本数',
     'cv_accuracy_mean': '各折准确率均值', 'cv_accuracy_std': '各折准确率标准差（越小越稳）',
@@ -176,6 +188,7 @@ def fmt_default(value) -> str:
         return '自动'
     return str(value)
 TOOL_PLAIN = {
+    'T30': '先别急着建模：一屏看清每列是数值还是文字、有没有空值、取值范围多大，再决定做什么。',
     'T01': '数据里有空白格子（缺失值）时先补上，否则很多模型会直接报错。',
     'T02': '把各列拉到同一量级，避免"数值大的列说了算"；K近邻、SVM、聚类前建议做。',
     'T03': '把数值压缩到 0~1 区间，适合对数值范围敏感的场景。',
@@ -231,7 +244,8 @@ def reset_page_state() -> None:
     st.session_state['agent_result'] = None
     st.session_state['plan_reasons'] = None
     for key in [k for k in list(st.session_state.keys())
-                if k.startswith('param_') or k == 'example_pick']:
+                if k.startswith('param_') or k.startswith('branch_')
+                or k in ('example_pick', 'compare_result', 'cmp_dataset')]:
         st.session_state.pop(key, None)
 
 
@@ -250,6 +264,49 @@ def _fmt(value) -> str:
     return str(value)
 
 
+# 结果区顶部先给一眼能看懂的几张卡，再展开明细
+KEY_METRICS = [
+    ('accuracy', '准确率', 'pct'), ('precision', '精确率', 'pct'),
+    ('recall', '召回率', 'pct'), ('f1', 'F1 分数', 'pct'),
+    ('r2', '决定系数 R²', 'num'), ('rmse', 'RMSE', 'num'), ('mae', 'MAE', 'num'),
+    ('silhouette', '轮廓系数', 'num'), ('n_clusters', '簇数', 'int'),
+    ('cv_accuracy_mean', '交叉验证均值', 'pct'), ('cv_accuracy_std', '交叉验证标准差', 'pct'),
+    ('n_rows', '样本行数', 'int'), ('n_cols', '列数', 'int'), ('n_missing', '缺失值', 'int'),
+]
+
+
+def render_metric_cards(metrics: dict) -> None:
+    """把最关键的指标做成指标卡，避免"跑完了但不知道结果在哪"。"""
+    shown = [(label, metrics[key], fmt) for key, label, fmt in KEY_METRICS
+             if key in metrics and isinstance(metrics[key], (int, float))]
+    if not shown:
+        return
+    columns = st.columns(len(shown[:4]))
+    for column, (label, value, fmt) in zip(columns, shown[:4]):
+        if fmt == 'pct':
+            column.metric(label, f'{value:.2%}')
+        elif fmt == 'int':
+            column.metric(label, f'{int(value)}')
+        else:
+            column.metric(label, f'{value:g}' if abs(value) < 1e-3 else f'{value:.4g}')
+
+
+def _metric_guide(metrics: dict) -> str:
+    """按指标内容给一句"怎么看"，避免回归/概览任务也显示分类指标的解释。"""
+    if 'accuracy' in metrics:
+        return ('怎么看：准确率/精确率/召回率/F1 越高越好，四个都要一起看；'
+                '聚类任务看轮廓系数，越接近 1 分组越清晰。')
+    if 'r2' in metrics:
+        return ('怎么看：R² 越接近 1 说明解释力度越强（≤0 表示不如直接猜平均值）；'
+                'RMSE 与 MAE 越小越好，且与目标值同单位。')
+    if 'silhouette' in metrics:
+        return '怎么看：轮廓系数在 -1~1 之间，越接近 1 说明簇内越紧凑、簇间越分得开。'
+    if 'n_rows' in metrics:
+        return ('怎么看：概览只描述数据本身（列类型、缺失、取值范围），不下结论；'
+                '看完再决定补缺失、编码、标准化，或直接建模。')
+    return '怎么看：指标含义见上方中文名称，数值对比着看更有意义。'
+
+
 def render_result(result: dict, key: str) -> None:
     """统一渲染运行结果：状态提示、指标表、图表与执行轨迹，并提供结果下载。"""
     if not result:
@@ -260,21 +317,31 @@ def render_result(result: dict, key: str) -> None:
         st.warning(warning)
     metrics = result.get('metrics', {})
     if metrics:
-        st.markdown('**指标**')
+        render_metric_cards(metrics)
+        st.markdown('**指标明细**')
         rows = [{'指标': METRIC_LABELS.get(k, k), '数值': _fmt(cn_value(v))}
                 for k, v in metrics.items()]
         frame = pd.DataFrame(rows)
         st.dataframe(frame, hide_index=True)
-        st.caption('怎么看：准确率/精确率/召回率/F1 越高越好，四个都要一起看；'
-                   '聚类任务看轮廓系数，越接近 1 分组越清晰。')
+        st.caption(_metric_guide(metrics))
         st.download_button('下载指标表（CSV）', frame.to_csv(index=False).encode('utf-8-sig'),
                            file_name='指标.csv', mime='text/csv', key=f'{key}_metrics_csv')
     data = result.get('data')
     if isinstance(data, pd.DataFrame) and not data.empty:
-        st.markdown('**数据预览（前 10 行）**')
+        more = '（前 10 行预览）' if len(data) > 10 else ''
+        st.markdown(f'**结果数据{more}**')
         st.dataframe(data.head(10))
-        st.download_button('下载数据预览（CSV）', data.to_csv(index=False).encode('utf-8-sig'),
-                           file_name='数据预览.csv', mime='text/csv', key=f'{key}_data_csv')
+        st.download_button(f'下载完整结果（CSV，共 {len(data)} 行）',
+                           data.to_csv(index=False).encode('utf-8-sig'),
+                           file_name='结果数据.csv', mime='text/csv', key=f'{key}_data_csv')
+    figures = result.get('figures', [])
+    if figures:
+        st.markdown(f'**图表（{len(figures)} 张）**')
+    else:
+        st.markdown('**图表**')
+        st.info('本次步骤链里没有画图工具，所以没有图可看。想看分布/关系/预测偏差，'
+                '可以在步骤链里加「⑥ 画图看数据」中的工具（回归推荐 T29 预测真实对比图，'
+                '分类推荐 T24 混淆矩阵图）。')
     for index, path in enumerate(result.get('figures', [])):
         render_figure(path)
         if path and Path(path).exists():
@@ -303,6 +370,87 @@ def render_result(result: dict, key: str) -> None:
                                key=f'{key}_run_json')
 
 
+# 需要按百分比显示的指标（差值也按百分点算）
+PCT_METRICS = {'accuracy', 'precision', 'recall', 'f1', 'cv_accuracy_mean', 'cv_accuracy_std',
+               'cv_f1_mean', 'cv_f1_std', 'explained_variance'}
+
+
+def fmt_metric(key: str, value) -> str:
+    """对比表里的数值：百分比指标按 % 显示，计数原样显示。"""
+    if value is None:
+        return '—'
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if key in PCT_METRICS:
+        return f'{value:.2%}'
+    if float(value).is_integer():
+        return f'{int(value)}'
+    return f'{value:.4f}'
+
+
+def fmt_delta(key: str, delta) -> str:
+    """差值（方案 B − 方案 A）：百分比按百分点显示，正负号保留。"""
+    if delta is None:
+        return '—'
+    if key in PCT_METRICS:
+        return f'{delta:+.2%}'
+    if abs(delta) < 1e-9:
+        return '0'
+    return f'{delta:+.4f}'
+
+
+def render_compare(result: dict) -> None:
+    """并排渲染两条分支：状态、指标差异表、各自的图与轨迹。"""
+    first, second = result['a'], result['b']
+    left, right = st.columns(2)
+    for column, branch, label in ((left, first, '方案 A'), (right, second, '方案 B')):
+        with column:
+            chain = ' → '.join(get_spec(s['tool_id']).name for s in branch['steps']) or '空步骤链'
+            st.markdown(f'**{label}**：{chain}')
+            if branch['status'] == 'success':
+                st.success(f'执行成功（{len(branch["steps"])} 步）')
+            else:
+                st.error(branch['message'] or '执行失败')
+            if branch['warnings']:
+                for warning in branch['warnings']:
+                    st.caption(f'· {warning}')
+
+    if result['rows']:
+        st.markdown('**指标差异（差值 = 方案 B − 方案 A）**')
+        table = pd.DataFrame([{
+            '指标': METRIC_LABELS.get(row['key'], row['key']),
+            '方案 A': fmt_metric(row['key'], row['a']),
+            '方案 B': fmt_metric(row['key'], row['b']),
+            '差值（B−A）': fmt_delta(row['key'], row['delta']),
+        } for row in result['rows']])
+        st.dataframe(table, hide_index=True)
+        if not result['both_ok']:
+            st.caption('有一方执行失败，失败侧的数字显示为 —，差值无法计算时同样显示 —。')
+
+    fig_left, fig_right = st.columns(2)
+    for column, branch, label in ((fig_left, first, 'A'), (fig_right, second, 'B')):
+        with column:
+            st.markdown(f'**方案 {label} 的图**')
+            if branch['figures']:
+                for path in branch['figures'][:2]:
+                    render_figure(path)
+                    st.caption(Path(path).name)
+            else:
+                st.caption('这条链没有画图步骤，所以没有图。')
+
+    with st.expander('两条链的执行轨迹'):
+        for label, branch in (('A', first), ('B', second)):
+            st.markdown(f'**方案 {label}**')
+            if branch['trace']:
+                st.dataframe(pd.DataFrame([{
+                    '步骤': f"第 {t['step']} 步", '工具': t['name'], '编号': t['tool_id'],
+                    '参数': cn_params(t['tool_id'], t['params']),
+                    '状态': cn_value(t['status']), '说明': t['message'],
+                } for t in branch['trace']]), hide_index=True)
+            else:
+                st.caption(branch['message'] or '没有执行轨迹')
+
+
 def render_advice(advice: dict, key: str, compact: bool = False) -> None:
     """渲染数据集建议面板。
 
@@ -313,11 +461,13 @@ def render_advice(advice: dict, key: str, compact: bool = False) -> None:
     if compact:
         marks = []
         for item in advice['flow_items']:
-            marks.append(f"✔ {item['name']}" if item['done'] else item['name'])
-        st.markdown('**推荐流程（✔ 表示已加入步骤链）**：' + ' → '.join(marks))
+            marks.append(f"{CHECK_ICON_SVG} {item['name']}" if item['done'] else item['name'])
+        st.markdown('**推荐流程（' + CHECK_ICON_SVG + ' 表示已加入步骤链）**：' + ' → '.join(marks),
+                    unsafe_allow_html=True)
         step = advice['next_step']
         if step:
-            st.info(f"👉 **下一步建议**：{step['name']}（{step['tool_id']}）—— {step['why']}")
+            st.info(f"**下一步建议**：{step['name']}（{step['tool_id']}）—— {step['why']}",
+                    icon=':material/arrow_forward:')
         else:
             st.success('推荐流程已全部加入步骤链，可以点「执行流程」看结果了。')
         for tip in advice['tips'][:2]:
@@ -352,9 +502,10 @@ boot()
 st.title('基于智能体的数据挖掘自动化工具')
 st.caption('自动化逻辑内建：意图解析、数据集检索、工具选配、执行与解释都在本地完成，断网可运行；'
            '勾选「用大模型解析这句话」时才会调用在线接口，失败自动回退本地规则。')
-st.info('🚀 **三步上手**：① 在左侧选一个数据集 → ② 选工作模式：不熟悉数据挖掘就用「自然语言」，'
+st.info('**三步上手**：① 在左侧选一个数据集 → ② 选工作模式：不熟悉数据挖掘就用「自然语言」，'
         '说一句话自动完成全部流程；熟悉后可用「手动流程」自己编排每个工具 → ③ 点执行，在下方结果区看指标与图表。'
-        '手动模式下不知道怎么选工具时，点右侧「一键填入推荐流程」即可自动生成完整步骤。')
+        '手动模式下不知道怎么选工具时，点右侧「一键填入推荐流程」即可自动生成完整步骤。',
+        icon=':material/rocket_launch:')
 
 items = dataset_manager.list_datasets()
 if not items:
@@ -364,7 +515,7 @@ if not items:
 def label_of(record: dict) -> str:
     """数据集下拉项的显示文本，入库后自动切换时复用同一格式。"""
     return (f"{dataset_manager.display_name(record)}（{TASK_LABEL.get(record['task_type'], record['task_type'])}，"
-            f"{record['n_samples']}×{record['n_features']}）")
+            f"{record['n_samples']} 行 × {record['n_features']} 特征）")
 
 
 labels = {label_of(item): item for item in items}
@@ -396,7 +547,7 @@ if st.session_state.get('active_dataset_id') != dataset_id:
 with st.sidebar:
     if flash_message:
         st.success(flash_message)
-    if st.button('🔄 刷新页面', use_container_width=True,
+    if st.button('刷新页面', use_container_width=True, icon=':material/refresh:',
                  help='清空步骤链、工具参数与上一次结果，回到干净状态；数据集选择保留。'):
         reset_page_state()
         st.session_state['flash_message'] = '已刷新：步骤链与结果已清空，可以重新开始。'
@@ -484,7 +635,8 @@ df, _ = dataset_manager.get_dataset(dataset_id)
 
 if mode == '手动流程':
     manual_advice = advisor.advise(meta, [s['tool_id'] for s in st.session_state['steps']])
-    with st.expander('📊 数据诊断：这份数据该怎么编流程（本地规则分析，不联网）', expanded=True):
+    with st.expander('数据诊断：这份数据该怎么编流程（本地规则分析，不联网）', expanded=True,
+                     icon=':material/insights:'):
         render_advice(manual_advice, 'manual', compact=True)
     left, right = st.columns([1, 1.2])
     with left:
@@ -506,13 +658,19 @@ if mode == '手动流程':
                 key = f'param_{spec.tool_id}_{param.name}'
                 param_help = f'默认值：{fmt_default(param.default)}；留空或保持默认即按推荐值处理。'
                 if param.type == 'int':
-                    params[param.name] = st.number_input(param.desc or param.name, min_value=int(param.min or 1),
-                                                         max_value=int(param.max or 1000),
-                                                         value=int(param.default or 1), key=key, help=param_help)
+                    low = int(param.min) if param.min is not None else 1
+                    high = int(param.max) if param.max is not None else 1000
+                    default = int(param.default) if param.default is not None else low
+                    params[param.name] = st.number_input(param.desc or param.name, min_value=low, max_value=high,
+                                                         value=min(max(default, low), high),
+                                                         key=key, help=param_help)
                 elif param.type == 'float':
-                    params[param.name] = st.number_input(param.desc or param.name, min_value=float(param.min or 0.0),
-                                                         max_value=float(param.max or 100.0),
-                                                         value=float(param.default or 0.0), key=key, help=param_help)
+                    low_f = float(param.min) if param.min is not None else 0.0
+                    high_f = float(param.max) if param.max is not None else 100.0
+                    default_f = float(param.default) if param.default is not None else low_f
+                    params[param.name] = st.number_input(param.desc or param.name, min_value=low_f, max_value=high_f,
+                                                         value=min(max(default_f, low_f), high_f),
+                                                         key=key, help=param_help)
                 elif param.type == 'bool':
                     params[param.name] = st.checkbox(param.desc or param.name, value=bool(param.default),
                                                      key=key, help=param_help)
@@ -563,8 +721,19 @@ if mode == '手动流程':
             st.success('已加载流程')
 
     with right:
+        flash_step = st.session_state.pop('flash_step_message', None)
+        if flash_step:
+            st.success(flash_step)
+
         st.subheader('步骤链')
         steps = st.session_state['steps']
+
+        def remove_step(index: int) -> None:
+            """按当前列表下标精确删除，并记录删掉的是哪一步，便于核对。"""
+            removed = st.session_state['steps'].pop(index)
+            st.session_state['flash_step_message'] = (
+                f'已删除第 {index + 1} 步：{get_spec(removed["tool_id"]).name}（{removed["tool_id"]}）')
+
         if steps:
             rows = []
             for index, step in enumerate(steps, start=1):
@@ -578,14 +747,30 @@ if mode == '手动流程':
                     '系统会按当前数据集自动生成"准备数据 → 训练模型 → 评估"的完整步骤；'
                     '也可以在左侧逐个挑选工具「加入步骤」。')
         if meta['task_type'] == 'classification':
-            if st.button('＋ 加一步交叉验证（看指标稳不稳）',
-                         help='把数据轮换切成 5 折、每折轮流当测试集，输出均值±标准差；'
-                              '它与「训练测试划分 + 混淆矩阵」是两种做法，放在后面并列对照即可。'):
-                st.session_state['steps'].append(
-                    {'tool_id': 'T25', 'params': {'algo': 'T10', 'folds': 5,
-                                                  'stratify': True, 'random_state': 42}})
+            has_cv = any(step['tool_id'] == 'T25' for step in st.session_state['steps'])
+            cv_help = ('步骤链里已经有交叉验证了，无需重复添加；'
+                       '它与「训练测试划分 + 混淆矩阵」是两种做法，放在后面并列对照即可。'
+                       if has_cv else
+                       '把数据轮换切成 5 折、每折轮流当测试集，输出均值±标准差；'
+                       '它与「训练测试划分 + 混淆矩阵」是两种做法，放在后面并列对照即可。')
+            if st.button('＋ 加一步交叉验证（看指标稳不稳）', disabled=has_cv, help=cv_help):
+                # 按钮点击后到 rerun 之间仍可能被连点，追加前再判一次，保证最多一条
+                if not any(step['tool_id'] == 'T25' for step in st.session_state['steps']):
+                    st.session_state['steps'].append(
+                        {'tool_id': 'T25', 'params': {'algo': 'T10', 'folds': 5,
+                                                      'stratify': True, 'random_state': 42}})
                 st.rerun()
-        col_rec, col_a, col_b, col_c = st.columns(4)
+        if steps:
+            st.caption('删除单步：点对应按钮即可；「清空步骤」会删除全部。')
+            delete_cols = st.columns(min(len(steps), 6))
+            for index, step in enumerate(steps):
+                spec = get_spec(step['tool_id'])
+                if delete_cols[index % len(delete_cols)].button(
+                        f'删第 {index + 1} 步', key=f'del_step_{index}',
+                        help=f'删除第 {index + 1} 步：{spec.name}（{spec.tool_id}）'):
+                    remove_step(index)
+                    st.rerun()
+        col_rec, col_clear, col_run = st.columns([1.6, 1, 1])
         if col_rec.button('一键填入推荐流程', help='按当前数据集的任务类型，自动生成完整推荐步骤链'):
             intent = {'task_type': meta['task_type'], 'algorithm': None, 'datasets': [],
                       'n_clusters': None, 'n_components': None, 'chart': None}
@@ -599,22 +784,11 @@ if mode == '手动流程':
             else:
                 st.session_state['plan_reasons'] = plan['reasons']
                 st.warning(plan['reasons'][0] + '。可以改用聚类或画图工具分析这份数据。')
-        if col_a.button('删除最后一步', disabled=not steps) and steps:
-            steps.pop()
-            st.rerun()
-        if steps:
-            step_labels = [f'第 {index} 步：{get_spec(step["tool_id"]).name}'
-                           for index, step in enumerate(steps, start=1)]
-            col_pick, col_rm = st.columns([1.6, 1])
-            picked_step = col_pick.selectbox('删除指定的第几步', step_labels, key='step_to_remove')
-            if col_rm.button('删除选中步骤'):
-                st.session_state['steps'].pop(step_labels.index(picked_step))
-                st.rerun()
-        if col_b.button('清空步骤', disabled=not steps):
+        if col_clear.button('清空步骤', disabled=not steps):
             st.session_state['steps'] = []
             st.session_state['plan_reasons'] = None
             st.rerun()
-        if col_c.button('执行流程', type='primary', disabled=not steps):
+        if col_run.button('执行流程', type='primary', disabled=not steps):
             pipe = Pipeline(dataset_id, steps)
             st.session_state['manual_result'] = pipe.run()
         reasons = st.session_state.get('plan_reasons')
@@ -624,12 +798,50 @@ if mode == '手动流程':
                     st.write(f'- {r}')
         render_result(st.session_state['manual_result'], 'manual')
 
+    def _snapshot(chain: list[dict]) -> list[dict]:
+        """复制一份步骤链存成分支，避免后续改动把已存的方案一起改掉。"""
+        return [{'tool_id': step['tool_id'], 'params': dict(step['params'])} for step in chain]
+
+    stored = st.session_state.get('compare_result')
+    with st.expander('分支对比：同一份数据上比两条流程', expanded=bool(stored),
+                     icon=':material/compare_arrows:'):
+        st.caption('把两条步骤链分别存成方案 A / B，再点「对比 A 与 B」，两边指标与图会并排给出，'
+                   '并算出「方案 B − 方案 A」的差值。典型用法：A 先标准化，B 不标准化，直接看标准化值多少分。')
+        col_save_a, col_save_b = st.columns(2)
+        if col_save_a.button('把当前步骤链存为方案 A', disabled=not st.session_state['steps'], key='save_branch_a'):
+            st.session_state['branch_a'] = _snapshot(st.session_state['steps'])
+            st.rerun()
+        if col_save_b.button('把当前步骤链存为方案 B', disabled=not st.session_state['steps'], key='save_branch_b'):
+            st.session_state['branch_b'] = _snapshot(st.session_state['steps'])
+            st.rerun()
+
+        for label, state_key in (('A', 'branch_a'), ('B', 'branch_b')):
+            chain = st.session_state.get(state_key)
+            text = (' → '.join(get_spec(s['tool_id']).name for s in chain)) if chain else '未保存'
+            st.caption(f'方案 {label}（{len(chain) if chain else 0} 步）：{text}')
+
+        branch_a = st.session_state.get('branch_a')
+        branch_b = st.session_state.get('branch_b')
+        if st.button('对比 A 与 B', type='primary',
+                     disabled=not (branch_a and branch_b)):
+            st.session_state['compare_result'] = compare_core.compare(dataset_id, branch_a, branch_b)
+            st.session_state['cmp_dataset'] = dataset_id
+            st.rerun()
+
+        result_cmp = st.session_state.get('compare_result')
+        if result_cmp:
+            if st.session_state.get('cmp_dataset') != dataset_id:
+                st.warning('下面这份对比来自之前选中的数据集；换了数据集请重新点「对比 A 与 B」。')
+            render_compare(result_cmp)
+
 else:
-    st.subheader('用一句话描述任务（新手推荐 🌱）')
+    st.subheader('用一句话描述任务（新手推荐）')
     st.caption('不用挑工具：直接说你想做什么，智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释结果」。'
                '选一句示例直接执行，也可以换成自己的说法。')
     picked_advice = advisor.advise(meta)
-    with st.expander('📊 数据诊断：这份数据能做什么（本地规则分析，不联网）', expanded=True):
+    with st.expander('数据诊断：侧栏选中的这份数据能做什么（本地规则分析，不联网）', expanded=True,
+                     icon=':material/insights:'):
+        st.caption('这里分析的是左侧「数据集」下拉里选中的那份；下面这句话里点名其他数据集时，按句子里的来。')
         render_advice(picked_advice, 'nl')
 
     examples = [
@@ -659,25 +871,49 @@ else:
                                '不勾选、没配或调用失败时自动改用本地规则，断网也能跑。')
     if llm_ready:
         cfg = llm.config()
-        st.caption(f"大模型解析已就绪（模型：{cfg['model']}）")
+        thinking = llm.thinking_mode()
+        if thinking in ('low', 'high', 'max'):
+            thinking_text = f"，思考力度：{thinking}（low 最快）"
+        elif thinking:
+            thinking_text = f"，思考模式：{'开启' if thinking == 'enabled' else '关闭'}"
+        else:
+            thinking_text = ''
+        st.caption(f"大模型解析已就绪（模型：{cfg['model']}{thinking_text}，"
+                   f"解析/解释超时 {cfg['timeout']:.0f} 秒；"
+                   f"流程规划要把工具目录交给模型挑选，超时 {llm.plan_timeout():.0f} 秒）")
     else:
         st.caption('未检测到大模型接口密钥，当前只用本地规则解析；配置好后勾选上面的选项即可启用。')
 
     if st.button('执行', type='primary'):
-        # 大模型开启时最多要等三段网络调用（解析/规划/解释），给足视觉反馈避免像卡死
-        with st.spinner('正在执行：解析意图 → 检索数据集 → 规划流程 → 运行工具 → 生成解释'
-                        '（大模型模式下最长约 1 分钟，任一环节失败会自动回退本地规则）…'):
+        # 大模型开启时解析/规划/解释都是慢调用，用分阶段进度条让用户看到进行到哪一步
+        started = time.perf_counter()
+        progress_bar = st.progress(0.0, text='准备执行…')
+        stage_detail = st.empty()
+
+        def on_progress(stage: str, ratio: float, detail: str = '') -> None:
+            ratio = min(max(float(ratio), 0.0), 1.0)
+            progress_bar.progress(ratio, text=f'{stage}（{ratio:.0%}）')
+            stage_detail.caption(detail)
+
+        try:
             st.session_state['agent_result'] = executor.run_task(
-                text, dataset_id if force_dataset else None, use_llm=use_llm)
+                text, dataset_id if force_dataset else None, use_llm=use_llm,
+                progress=on_progress)
+            st.session_state['agent_elapsed'] = time.perf_counter() - started
+        finally:
+            progress_bar.empty()
+            stage_detail.empty()
 
     result = st.session_state['agent_result']
     if result:
         st.markdown('**解析结果**')
         st.write(result.get('describe', ''))
+        elapsed = st.session_state.get('agent_elapsed')
+        cost = f'，总耗时 {elapsed:.1f} 秒' if elapsed else ''
         st.caption('解析来源：' + ('大模型（在线接口）' if result.get('parser') == 'llm'
-                                  else '本地规则（内置词典与句式规则）'))
-        if result.get('parser') == 'rule' and use_llm:
-            st.caption('本次大模型解析未成功，已自动回退本地规则。')
+                                  else '本地规则（内置词典与句式规则）') + cost)
+        if use_llm and result.get('llm_error'):
+            st.warning('大模型环节已自动回退本地规则——' + result['llm_error'])
         if result.get('dataset'):
             st.caption(f"实际使用数据集：{result['dataset']['name']}"
                        f"（{result['dataset']['dataset_id']}，目标列 {result['dataset']['target_col']}）")
