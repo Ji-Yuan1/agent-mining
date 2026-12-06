@@ -16,6 +16,10 @@ sys.path.insert(0, str(ROOT))
 
 from core import dataset_manager  # noqa: E402
 from core.agent import executor  # noqa: E402
+from core.tool_registry import list_tools  # noqa: E402
+
+sys.path.insert(0, str(ROOT / 'scripts'))
+from demo_datasets import ensure_all_demo_datasets  # noqa: E402
 
 RECORD = ROOT / 'outputs' / '自然语言测试用例.md'
 
@@ -88,6 +92,8 @@ def brief(metrics: dict) -> str:
 
 def main() -> None:
     dataset_manager.ensure_builtin()
+    # 上传类数据集不随仓库入库（registry.db 被 .gitignore 排除），跑之前先按固定中文名登记
+    ensure_all_demo_datasets()
     rows = []
     for group, text, cover, expect in CASES:
         res = executor.run_task(text, save_record=False)
@@ -111,7 +117,7 @@ def main() -> None:
         f'生成时间：{datetime.now().strftime("%Y-%m-%d %H:%M")}；执行方式：本地规则解析（不联网、不调用大模型）。',
         '',
         f'共 {len(rows)} 条，通过 {passed} 条。覆盖 {len({r["group"] for r in rows})} 个数据集、'
-        '24 个工具中的预处理/分类/聚类/评估/可视化全部五类。',
+        f'{len(list_tools())} 个工具中的预处理/分类/聚类/评估/可视化全部五类。',
         '',
         '## 一、逐条结果',
         '',

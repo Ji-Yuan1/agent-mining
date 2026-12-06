@@ -28,12 +28,10 @@ DEMO_SAMPLE = ROOT / 'data' / 'samples' / 'fitness_churn_demo.csv'
 
 
 def _ensure_demo_dataset() -> str:
-    """确保演示数据集已入库并返回 dataset_id；dataset_id 由内容哈希决定，可重复执行。"""
-    existing = dataset_manager.find_dataset('u_91d9deb6ff')
-    if existing:
-        return existing['dataset_id']
-    record = dataset_manager.save_dataset(DEMO_SAMPLE.read_bytes(), DEMO_SAMPLE.name)
-    return record['dataset_id']
+    """确保演示数据集以中文名入库并返回 dataset_id；注册表重建后重跑也不会缺数据。"""
+    from demo_datasets import ensure_demo_dataset
+
+    return ensure_demo_dataset(DEMO_SAMPLE.name, '健身会员流失演示', 'churn')
 
 
 def serve() -> HTTPServer:
