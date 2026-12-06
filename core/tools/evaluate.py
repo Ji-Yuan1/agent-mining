@@ -18,7 +18,7 @@ from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
 from ..tool_registry import Param, ToolSpec, result, tool
-from .common import feature_columns, figure_axes, save_figure
+from .common import ensure_discrete_target, feature_columns, figure_axes, save_figure
 
 # 参与交叉验证的分类器：只开放默认超参，保证同一份数据重复执行结果一致
 MODEL_FACTORY = {
@@ -78,6 +78,7 @@ def cross_validation(ctx: dict, algo: str = 'T10', folds: int = 5,
         raise ValueError(f'未知分类器 {algo}')
 
     features = feature_columns(data, target)
+    ensure_discrete_target(data[target], str(target), '交叉验证')
     frame = data[features + [target]].dropna()
     if len(frame) < folds * 2:
         raise ValueError(f'样本只有 {len(frame)} 条，不够分 {folds} 折，请减少折数')

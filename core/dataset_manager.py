@@ -119,6 +119,12 @@ def infer_task_type(df: pd.DataFrame, target_col: str | None) -> str:
     unique = series.nunique(dropna=True)
     if pd.api.types.is_integer_dtype(series) and unique <= 30:
         return 'classification'
+    # 0.0/1.0 这类浮点标签本质是类别（CSV 里带小数点很常见），
+    # 取值很少且都是整数时按分类处理，否则会被误判成回归、推荐出回归流程
+    if pd.api.types.is_float_dtype(series) and 1 < unique <= 20:
+        values = series.dropna()
+        if bool((values == values.round()).all()):
+            return 'classification'
     return 'regression'
 
 

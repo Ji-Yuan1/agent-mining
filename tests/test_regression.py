@@ -31,6 +31,36 @@ def test_regression_chain_metrics():
     assert -1.0 <= metrics['metrics']['r2'] <= 1.0
 
 
+def test_model_returns_full_prediction_table():
+    """结果里要能拿到完整预测（不只是前 10 行），且预测列排在最前。"""
+    ctx = housing_ctx()
+    ctx.update(invoke('T05', ctx, {'random_state': 42, 'stratify': False})['state'])
+    out = invoke('T27', ctx, {'n_estimators': 20})
+    assert out['status'] == 'success'
+    table = out['data']
+    assert list(table.columns)[0] == 'prediction'
+    assert len(table) == out['metrics']['n_test'], '返回的应是完整测试集而不是截断的前 10 行'
+
+
+def test_llm_plan_gets_completed_with_metrics_and_figure(monkeypatch):
+    """大模型只给「划分 + 模型」时，执行前要补上指标与对比图，否则用户看不到结果。"""
+    from core.agent import llm
+
+    parsed = intent_parser.parse('用线性回归预测糖尿病')
+    monkeypatch.setattr(llm, 'parse', lambda text, timeout=None: parsed)
+    monkeypatch.setattr(llm, 'plan', lambda *a, **k: [
+        {'tool_id': 'T05', 'params': {'stratify': False}, 'why': ''},
+        {'tool_id': 'T26', 'params': {}, 'why': ''},
+    ])
+    monkeypatch.setattr(llm, 'explain', lambda *a, **k: None)
+    res = executor.run_task('用线性回归预测糖尿病', use_llm=True, save_record=False)
+    assert res['status'] == 'success'
+    assert res['planner'] == 'llm'
+    assert [s['tool_id'] for s in res['plan']['steps']] == ['T05', 'T26', 'T28', 'T29']
+    assert 'r2' in res['metrics']
+    assert res['figures'], '回归任务至少要有一张对比图'
+
+
 def test_regression_plot_returns_figure():
     ctx = housing_ctx()
     ctx.update(invoke('T05', ctx, {'random_state': 42, 'stratify': False})['state'])

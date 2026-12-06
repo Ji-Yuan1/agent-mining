@@ -39,6 +39,16 @@ def test_cross_validation_rejects_unknown_algorithm():
     assert '参数不合法' in out['message']
 
 
+def test_cross_validation_rejects_continuous_target():
+    """回归数据上做交叉验证会算出 0.9% 的"准确率"并被解释成稳定，必须在入口拦下。"""
+    dataset_manager.ensure_builtin()
+    df, meta = dataset_manager.get_dataset('diabetes')
+    out = invoke('T25', {'data': df, 'target': meta['target_col']}, {})
+    assert out['status'] == 'error'
+    assert '连续数值' in out['message']
+    assert 'T28' in out['message']
+
+
 def test_cross_validation_needs_enough_samples():
     df = pd.DataFrame({'a': [1, 2, 3, 4], 'target': [0, 1, 0, 1]})
     out = invoke('T25', {'data': df, 'target': 'target'}, {'folds': 5})

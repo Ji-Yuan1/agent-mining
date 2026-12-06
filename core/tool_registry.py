@@ -135,8 +135,16 @@ def _readable_error(exc: Exception) -> str:
     if 'Unknown label type' in text:
         return ('数据集的目标列是连续数值（如房价、评分），没有类别标签，无法训练分类器；'
                 '请改用聚类分组或画图工具，或上传带类别标签的数据')
-    if 'could not convert string' in text or 'could not convert string to float' in text:
-        return '数据中存在文字列没有转成数字，请先执行「类别编码 T04」再训练模型'
+    if 'Input y contains NaN' in text or 'Input contains NaN' in text:
+        return ('目标列（标签）里有空值，训练测试划分与模型都无法处理；'
+                '请先执行「缺失值填充 T01」再训练')
+    if 'Cannot extract more clusters than samples' in text:
+        return '簇数不能超过样本数：把簇数调小，或换样本更多的数据'
+    if 'Number of labels is' in text and 'n_samples' in text:
+        return '簇数与样本数不匹配，样本太少或簇数太多，请调整簇数'
+    if 'could not convert string' in text:
+        return ('还有文字没有转成数字：文字在特征列时请先执行「类别编码 T04」；'
+                '文字在目标列时说明这是分类数据，应改用分类模型（T07~T12）')
     return text
 
 

@@ -98,6 +98,16 @@ def test_save_without_target_marks_clustering():
         dataset_manager.delete_dataset(record['dataset_id'])
 
 
+def test_float_binary_target_is_classification():
+    """CSV 里标签写成 0.0/1.0 时（pandas 读成 float）仍应按分类处理，不能推成回归流程。"""
+    payload = 'f1,f2,label\n1,2,0.0\n3,4,1.0\n5,6,0.0\n7,8,1.0\n'.encode('utf-8')
+    record = dataset_manager.save_dataset(payload, 'float_label.csv', '浮点标签集', 'label')
+    try:
+        assert record['task_type'] == 'classification'
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])
+
+
 def test_chinese_columns_are_kept():
     """中文表头不能被清洗成 col/col_2，否则模型里看不出列含义。"""
     payload = '月费(元),是否续费\n199,是\n260,否\n'.encode('utf-8')

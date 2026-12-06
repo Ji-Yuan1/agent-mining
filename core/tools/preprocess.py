@@ -133,15 +133,21 @@ def split_dataset(ctx: dict, test_size: float = 0.3, random_state: int = 42,
     if not target or target not in df.columns:
         raise ValueError('划分训练测试集需要目标列，当前数据未指定目标列')
     strat = None
+    note = ''
     if stratify:
-        counts = df[target].value_counts()
-        strat = df[target] if len(counts) > 1 and counts.min() >= 2 else None
+        missing = int(df[target].isna().sum())
+        if missing:
+            # 分层抽样要求标签完整；带空值时 sklearn 会直接抛 Input y contains NaN
+            note = f'；目标列有 {missing} 条空值，已取消分层抽样，建议先做「缺失值填充 T01」'
+        else:
+            counts = df[target].value_counts()
+            strat = df[target] if len(counts) > 1 and counts.min() >= 2 else None
     train, test = train_test_split(df, test_size=test_size, random_state=random_state, stratify=strat)
     return result(
         data=None,
         metrics={'train_rows': len(train), 'test_rows': len(test), 'stratified': strat is not None},
         state={'train': train, 'test': test},
-        message=f'训练集 {len(train)} 条，测试集 {len(test)} 条')
+        message=f'训练集 {len(train)} 条，测试集 {len(test)} 条{note}')
 
 
 @tool(ToolSpec(

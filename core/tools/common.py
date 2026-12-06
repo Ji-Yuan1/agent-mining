@@ -24,6 +24,35 @@ def numeric_columns(df: pd.DataFrame, exclude: list[str] | None = None) -> list[
     return cols
 
 
+CONTINUOUS_UNIQUE_THRESHOLD = 20
+
+
+def is_continuous_target(series: pd.Series) -> bool:
+    """数值且不同取值超过阈值即视为连续目标（回归），否则按离散类别处理。"""
+    if not pd.api.types.is_numeric_dtype(series):
+        return False
+    return int(series.nunique(dropna=True)) > CONTINUOUS_UNIQUE_THRESHOLD
+
+
+def ensure_discrete_target(series: pd.Series, target_name: str, tool_label: str) -> None:
+    """分类类工具的前置校验：连续目标列直接报可读错误，绝不静默算出无意义指标。"""
+    if is_continuous_target(series):
+        unique = int(series.nunique(dropna=True))
+        raise ValueError(
+            f'目标列「{target_name}」是连续数值（{unique} 个不同取值），{tool_label}处理不了连续目标；'
+            '回归任务请改用「回归指标 T28」（MAE、RMSE、R²），或把目标列分成几档后再做分类'
+        )
+
+
+def ensure_numeric_target(series: pd.Series, target_name: str, tool_label: str) -> None:
+    """回归类工具的前置校验：文字类别目标改去分类，而不是让人去做特征编码。"""
+    if not pd.api.types.is_numeric_dtype(series):
+        raise ValueError(
+            f'目标列「{target_name}」是文字类别，{tool_label}只能预测连续数值；'
+            '要预测类别请改用「分类」模型（T07~T12）'
+        )
+
+
 def feature_columns(df: pd.DataFrame, target: str | None) -> list[str]:
     """返回特征列名，遇到非数值列直接报错并提示先做类别编码。"""
     cols = [c for c in df.columns if c != target]

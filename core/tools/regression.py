@@ -13,7 +13,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 from ..tool_registry import Param, ToolSpec, result, tool
-from .common import feature_columns, figure_axes, save_figure
+from .common import ensure_numeric_target, feature_columns, figure_axes, save_figure
 
 
 def _fit_predict(ctx: dict, model, name: str) -> dict:
@@ -25,12 +25,14 @@ def _fit_predict(ctx: dict, model, name: str) -> dict:
         raise KeyError('train/test')
     if not target or target not in train.columns:
         raise ValueError('数据未指定目标列，无法训练回归模型')
+    ensure_numeric_target(train[target], str(target), '回归模型')
     features = feature_columns(train, target)
     model.fit(train[features], train[target])
     pred = model.predict(test[features])
     pred_series = pd.Series(pred, index=test.index, name='prediction')
+    # 预测列放最前，方便一眼看到模型算出来的值；返回完整测试集，界面只预览前 10 行
     shown = test.copy()
-    shown['prediction'] = pred_series.values
+    shown.insert(0, 'prediction', pred_series.values)
     extra = {}
     # 树模型看特征重要性，线性模型看系数绝对值，都取前 5 供解释使用
     if hasattr(model, 'feature_importances_'):
@@ -41,7 +43,7 @@ def _fit_predict(ctx: dict, model, name: str) -> dict:
         coef = coef.reindex(coef.abs().sort_values(ascending=False).index)
         extra = {'top_features': [f'{k}:{v:.4f}' for k, v in coef.head(5).items()]}
     return result(
-        data=shown.head(10),
+        data=shown,
         metrics={'n_train': len(train), 'n_test': len(test), 'algorithm': name, **extra},
         state={'model': model, 'pred': pred_series, 'y_true': test[target], 'features': features},
         message=f'{name}已完成训练，测试集 {len(test)} 条样本')
@@ -71,6 +73,7 @@ def regression_metrics(ctx: dict) -> dict:
     y_true = ctx.get('y_true')
     if pred is None or y_true is None:
         raise KeyError('pred/y_true')
+    ensure_numeric_target(pd.Series(y_true), str(ctx.get('target') or '目标列'), '回归指标')
     mae = float(mean_absolute_error(y_true, pred))
     mse = float(mean_squared_error(y_true, pred))
     metrics = {

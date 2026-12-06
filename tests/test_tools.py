@@ -13,6 +13,18 @@ def iris_ctx() -> dict:
     return {'data': df, 'target': meta['target_col']}
 
 
+def test_profile_tool_reports_columns():
+    dataset_manager.ensure_builtin()
+    df, meta = dataset_manager.get_dataset('iris')
+    out = invoke('T30', {'data': df, 'target': meta['target_col']}, {})
+    assert out['status'] == 'success'
+    table = out['data']
+    assert len(table) == df.shape[1], '每列一行'
+    assert {'列名', '类型', '缺失', '唯一值'} <= set(table.columns)
+    assert out['metrics']['n_cols'] == 5 and out['metrics']['n_missing'] == 0
+    assert '目标列' in table['列名'].iloc[-1]
+
+
 def test_registry_size_and_required_tools():
     ids = {spec.tool_id for spec in list_tools()}
     assert len(ids) >= 15
@@ -49,6 +61,14 @@ def test_classification_chain_metrics():
     assert 'precision' in metrics['metrics'] and 'recall' in metrics['metrics']
 
 
+def test_classifier_returns_prediction_column_first():
+    ctx = iris_ctx()
+    ctx.update(invoke('T05', ctx, {'random_state': 42})['state'])
+    out = invoke('T08', ctx, {})
+    assert list(out['data'].columns)[0] == 'prediction'
+    assert len(out['data']) == out['metrics']['n_test']
+
+
 def test_invalid_param_rejected():
     ctx = iris_ctx()
     out = invoke('T05', ctx, {'test_size': 1.5})
@@ -80,6 +100,37 @@ def test_visualization_returns_figure(tmp_path):
     out = invoke('T19', ctx, {'column': 'sepal_length_cm', 'bins': 15})
     assert out['status'] == 'success'
     assert out['figure'] and out['figure'].endswith('.png')
+
+
+def test_classifier_rejects_continuous_target_before_fitting():
+    """糖尿病这类连续目标上直接点分类模型，要在训练前拦下并提示改用回归。"""
+    dataset_manager.ensure_builtin()
+    df, meta = dataset_manager.get_dataset('diabetes')
+    ctx = {'data': df, 'target': meta['target_col']}
+    ctx.update(invoke('T05', ctx, {'stratify': False})['state'])
+    out = invoke('T12', ctx, {})
+    assert out['status'] == 'error'
+    assert '连续数值' in out['message']
+    assert 'T28' in out['message']
+
+
+def test_regression_rejects_text_target_with_correct_advice():
+    """文字类别目标跑回归时，提示应指向分类模型，而不是让人去做特征编码。"""
+    dataset_manager.ensure_builtin()
+    df, meta = dataset_manager.get_dataset('wine')
+    ctx = {'data': df, 'target': meta['target_col']}
+    ctx.update(invoke('T05', ctx, {'stratify': False})['state'])
+    out = invoke('T27', ctx, {})
+    assert out['status'] == 'error'
+    assert '文字类别' in out['message']
+    assert 'T07' in out['message']
+
+
+def test_too_many_clusters_gives_chinese_error():
+    df = pd.DataFrame({'a': [1.0, 2.0, 3.0], 'b': [1.0, 2.0, 3.0]})
+    out = invoke('T17', {'data': df, 'target': None}, {'n_clusters': 5})
+    assert out['status'] == 'error'
+    assert '簇数不能超过样本数' in out['message']
 
 
 def test_continuous_target_gives_readable_error():

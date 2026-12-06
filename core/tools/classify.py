@@ -13,7 +13,7 @@ from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
 from ..tool_registry import Param, ToolSpec, result, tool
-from .common import feature_columns, figure_axes, save_figure
+from .common import ensure_discrete_target, feature_columns, figure_axes, save_figure
 
 
 def _fit_predict(ctx: dict, model, name: str) -> dict:
@@ -25,18 +25,20 @@ def _fit_predict(ctx: dict, model, name: str) -> dict:
         raise KeyError('train/test')
     if not target or target not in train.columns:
         raise ValueError('数据未指定目标列，无法训练分类器')
+    ensure_discrete_target(train[target], str(target), '分类模型')
     features = feature_columns(train, target)
     model.fit(train[features], train[target])
     pred = model.predict(test[features])
     pred_series = pd.Series(pred, index=test.index, name='prediction')
+    # 预测列放最前，且返回完整测试集：界面前 10 行预览，下载拿到全部预测结果
     shown = test.copy()
-    shown['prediction'] = pred_series.values
+    shown.insert(0, 'prediction', pred_series.values)
     extra = {}
     if hasattr(model, 'feature_importances_'):
         importance = pd.Series(model.feature_importances_, index=features).sort_values(ascending=False)
         extra = {'top_features': [f'{k}:{v:.3f}' for k, v in importance.head(5).items()]}
     return result(
-        data=shown.head(10),
+        data=shown,
         metrics={'n_train': len(train), 'n_test': len(test), 'algorithm': name, **extra},
         state={'model': model, 'pred': pred_series, 'y_true': test[target], 'features': features},
         message=f'{name}已完成训练，测试集 {len(test)} 条样本')
@@ -102,6 +104,7 @@ def classification_metrics(ctx: dict, average: str = 'macro') -> dict:
     y_true = ctx.get('y_true')
     if pred is None or y_true is None:
         raise KeyError('pred/y_true')
+    ensure_discrete_target(pd.Series(y_true), str(ctx.get('target') or '目标列'), '分类指标')
     avg = average
     metrics = {
         'accuracy': round(float(accuracy_score(y_true, pred)), 4),
@@ -123,6 +126,7 @@ def confusion(ctx: dict, normalize: bool = False) -> dict:
     y_true = ctx.get('y_true')
     if pred is None or y_true is None:
         raise KeyError('pred/y_true')
+    ensure_discrete_target(pd.Series(y_true), str(ctx.get('target') or '目标列'), '混淆矩阵')
     labels = sorted(pd.unique(y_true).tolist())
     cm = confusion_matrix(y_true, pred, labels=labels, normalize='true' if normalize else None)
     fig, ax = figure_axes((5.6, 4.6))
