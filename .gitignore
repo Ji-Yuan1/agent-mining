@@ -11,9 +11,14 @@ data/registry.db
 data/_tmp_*
 data/builtin_skip.json
 
+# 用户上传的数据（含元信息旁文件）：换机器后重新导入即可，
+# 注册表会按 uploads 目录自动补登记，不会出现看不见的孤儿文件
+data/uploads/
+
 # 运行产物（可复现，不入库）
 outputs/runs/
 outputs/figs/
+outputs/gui_verify/
 
 # 编辑器与系统
 .vscode/
