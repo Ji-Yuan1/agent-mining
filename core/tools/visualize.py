@@ -65,6 +65,11 @@ def boxplot(ctx: dict, column: str = '', group_by: str = '') -> dict:
 def scatter(ctx: dict, x: str = '', y: str = '', hue: str = '') -> dict:
     df = ctx['data']
     cols = numeric_columns(df)
+    # 列名写错时给出可用列，而不是抛 KeyError 让用户猜
+    wrong = [name for name in (x, y) if name and name not in df.columns]
+    if wrong:
+        raise ValueError(f'数据里没有列「{"、".join(wrong)}」；可用列：'
+                         f'{"、".join(map(str, df.columns))}')
     x_col = x or (cols[0] if cols else '')
     y_col = y or (cols[1] if len(cols) > 1 else cols[0])
     if x_col == y_col:

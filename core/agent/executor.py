@@ -112,6 +112,54 @@ def _repair_steps(steps: list[dict]) -> tuple[list[dict], list[str]]:
     return steps, notes
 
 
+def _guard_steps(steps: list[dict], target: str | None) -> tuple[list[dict], list[str]]:
+    """守住「参数默认值」和「预处理必须在前」这两条硬约束。
+
+    大模型只该决定「用哪些工具、按什么顺序」，不该改工具的默认参数、更不该把
+    目标列当成普通特征喂进编码器。这里做三件事，全部记录到 notes 里让用户看见：
+    1. 编码类工具的参数里若出现目标列，直接剔除；
+    2. 训练测试划分与交叉验证同时出现时，去掉划分（交叉验证自带切分与建模）；
+    3. 预处理步骤被排到划分之后时，挪到划分之前。
+    """
+    notes: list[str] = []
+    kept: list[dict] = []
+    for step in steps:
+        params = dict(step.get('params') or {})
+        if step['tool_id'] == 'T04':
+            cols = params.get('columns')
+            if isinstance(cols, list) and target and target in cols:
+                params['columns'] = [c for c in cols if c != target]
+                notes.append(f'编码参数里混进了目标列「{target}」，已剔除（目标列不能参与编码）')
+        if step['tool_id'] == 'T05' and params.get('stratify') is False:
+            # 分层抽样由工具默认值决定，不属于「任务口径」；被改掉会让类别比例失真
+            params.pop('stratify')
+            notes.append('训练测试划分的分层抽样被改成了「否」，已恢复默认「是」')
+        kept.append({**step, 'params': params})
+
+    ids = [s['tool_id'] for s in kept]
+    if 'T25' in ids and 'T05' in ids:
+        before = len(kept)
+        kept = [s for s in kept if s['tool_id'] != 'T05']
+        if len(kept) < before:
+            notes.append('交叉验证自带切分与建模，已去掉多余「训练测试划分」步骤')
+
+    # 预处理必须发生在建模之前：缺失填充与类别编码放到划分之后会只作用于全量数据、
+    # 训练/测试集仍是原始值，指标等于没处理。标准化/归一化不在此列——它在划分之后
+    # 做才是正确做法（只用训练集拟合参数），挪到前面反而造成数据泄漏。
+    preprocess_ids = {'T01', 'T04'}
+    split_at = next((i for i, s in enumerate(kept) if s['tool_id'] == 'T05'), None)
+    if split_at is not None:
+        late = [s for s in kept[split_at + 1:] if s['tool_id'] in preprocess_ids]
+        if late:
+            rest = [s for s in kept if not (s['tool_id'] in preprocess_ids
+                                            and s in late)]
+            kept = rest[:split_at] + late + rest[split_at:]
+            names = '、'.join(get_spec(s['tool_id']).name for s in late)
+            notes.append(f'{names}原本排在「训练测试划分」之后，已挪到划分之前'
+                         '（否则训练集与测试集编码不一致）')
+    return kept, notes
+
+
 def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
              use_llm: bool = False, progress=None) -> dict:
     """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。
@@ -147,6 +195,9 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
     base = {'intent': parsed, 'describe': intent_parser.describe(parsed), 'parser': parser_name}
     # 回退是设计行为，但必须把「哪一段、为什么」交给界面，否则用户只会看到"没接上"
     notes: list[str] = []
+    # 修补（用了大模型的编排，但替它纠正了参数/顺序）要与回退分开说，
+    # 否则界面会把"修补"误报成"大模型失败了、退回本地规则"
+    repair_notes: list[str] = []
     if use_llm and parser_name == 'rule':
         notes.append('解析：' + (llm_note or llm.last_error() or '返回内容不合规'))
 
@@ -221,6 +272,7 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
             extra = _completion_steps(plan_intent, [s['tool_id'] for s in candidate])
             candidate += [{'tool_id': s['tool_id'], 'params': dict(s['params'])} for s in extra]
             candidate, repairs = _repair_steps(candidate)
+            candidate, guards = _guard_steps(candidate, meta.get('target_col'))
             problems = Pipeline(dataset_id, candidate).validate()
             if not problems:
                 plan = {'steps': candidate,
@@ -228,7 +280,8 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
                                    + [s['why'] for s in extra],
                         'supported': True}
                 planner = 'llm'
-                notes.extend('规划：' + item for item in repairs)
+                repairs = repairs + guards
+                repair_notes.extend(repairs)
             else:
                 notes.append('规划：生成的步骤顺序不合法（' + problems[0] + '），已回退规则模板')
         elif llm.last_error():
@@ -274,6 +327,7 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
         'planner': planner,
         'explainer': explainer,
         'llm_error': '；'.join(notes),
+        'llm_repairs': '；'.join(repair_notes),
         'run_id': result.get('run_id', ''),
         'result': result,
     }

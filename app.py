@@ -18,6 +18,11 @@ from core.pipeline import Pipeline
 from core.tool_registry import get_spec, list_tools
 
 
+def _preview_frame(content: bytes) -> pd.DataFrame:
+    """上传预览：与入库共用同一套编码探测，避免 GBK 文件「预览失败但入库成功」。"""
+    return dataset_manager.read_csv_any(content)
+
+
 def _require_streamlit_runtime() -> None:
     """拦截 `python app.py` 直跑：Streamlit 页面必须经 streamlit run 启动才有 Web 服务。"""
     try:
@@ -139,6 +144,7 @@ METRIC_LABELS = {
     'n_features': '特征列数', 'n_clusters': '分组数量', 'silhouette': '轮廓系数（-1~1，越大分组越清晰）',
     'components': '降维后维度', 'explained_variance': '累计方差保留率', 'sizes': '各组样本数',
     'classes': '类别列表', 'normalized': '是否按比例显示',
+    'confusion_matrix': '混淆矩阵（行=真实类别，列=预测类别）',
     'filled': '填充的缺失值个数', 'encoded': '编码的列数', 'columns': '参与处理的列数',
     'tree_depth': '决策树深度',
     'top_features': '最重要的特征（前 5）', 'noise': '噪声点个数', 'eps': '邻域半径',
@@ -148,9 +154,15 @@ METRIC_LABELS = {
     'n_rows': '样本行数', 'n_cols': '列数（含目标列）', 'n_numeric': '数值列数',
     'n_text': '文本列数', 'n_missing': '缺失值总数',
     'inertia': '簇内平方和（越小越紧凑）', 'label_col': '标签列',
+    'metric': '轮廓系数使用的距离度量',
     'cv_folds': '交叉验证折数', 'cv_algorithm': '每折用的算法', 'cv_samples': '参与交叉验证的样本数',
     'cv_accuracy_mean': '各折准确率均值', 'cv_accuracy_std': '各折准确率标准差（越小越稳）',
     'cv_f1_mean': '各折 F1 均值', 'cv_f1_std': '各折 F1 标准差（越小越稳）',
+    'cv_baseline_accuracy': '多数类基线准确率（全判最多那一类能拿到的分）',
+    'cv_rows_input': '交叉验证前原始行数', 'cv_rows_dropped': '因缺失被丢弃的行数',
+    'baseline_accuracy': '多数类基线准确率（全判最多那一类能拿到的分）',
+    'train_accuracy': '训练集准确率（与测试集对比可看是否过拟合）',
+    'average': '多分类平均方式（macro=各类等权，weighted=按样本数加权）',
     'mae': '平均绝对误差（越小越好，与目标同单位）', 'mse': '均方误差（越小越好）',
     'rmse': '均方根误差（越小越好，与目标同单位）',
     'r2': '决定系数 R²（越接近 1 越好，≤0 表示不如直接猜平均值）',
@@ -557,9 +569,9 @@ with st.sidebar:
         upload = st.file_uploader('选择 CSV 文件', type=['csv'])
         if upload is not None:
             preview = None
+            content = upload.getvalue()
             try:
-                upload.seek(0)
-                preview = pd.read_csv(upload, sep=None, engine='python')
+                preview = _preview_frame(content)
             except Exception as exc:
                 st.warning(f'预览失败：{exc}')
             if preview is not None:
@@ -574,9 +586,8 @@ with st.sidebar:
                 name = st.text_input('数据集名称', value=Path(upload.name).stem)
                 st.caption('点「入库」后，这份数据才会出现在上方「数据集」下拉里。')
                 if st.button('入库'):
-                    upload.seek(0)
                     try:
-                        record = dataset_manager.save_dataset(upload.getvalue(), upload.name, name, target)
+                        record = dataset_manager.save_dataset(content, upload.name, name, target)
                     except ValueError as exc:
                         # 同一份数据重复入库时，直接切到库里已有的那条，避免用户以为没成功
                         found = re.search(r'(u_[0-9a-f]+)', str(exc))
@@ -601,7 +612,7 @@ with st.sidebar:
         else:
             pick = st.selectbox('选择上传数据集', [label_of(item) for item in uploads], key='manage_pick')
             record = next(item for item in uploads if label_of(item) == pick)
-            new_name = st.text_input('重命名为', value=record['name'],
+            new_name = st.text_input('重命名为', value=dataset_manager.display_name(record),
                                      key=f"rename_{record['dataset_id']}")
             col_r, col_d = st.columns(2)
             if col_r.button('重命名'):
@@ -623,7 +634,7 @@ with st.sidebar:
                     st.session_state['reset_dataset_label'] = True
                     st.session_state['manual_result'] = None
                     st.session_state['agent_result'] = None
-                    st.session_state['flash_message'] = f"已删除：{record['name']}"
+                    st.session_state['flash_message'] = f"已删除：{dataset_manager.display_name(record)}"
                     st.rerun()
     st.divider()
     mode = st.radio('工作模式', ['手动流程', '自然语言'], help='新手推荐「自然语言」：说一句话自动完成；'
@@ -914,6 +925,9 @@ else:
                                   else '本地规则（内置词典与句式规则）') + cost)
         if use_llm and result.get('llm_error'):
             st.warning('大模型环节已自动回退本地规则——' + result['llm_error'])
+        if result.get('llm_repairs'):
+            st.info('已自动修补大模型编排里的问题（流程仍由大模型编排）——'
+                    + result['llm_repairs'])
         if result.get('dataset'):
             st.caption(f"实际使用数据集：{result['dataset']['name']}"
                        f"（{result['dataset']['dataset_id']}，目标列 {result['dataset']['target_col']}）")

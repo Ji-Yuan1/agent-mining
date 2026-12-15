@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import csv
 import hashlib
+import io
 import json
 import re
 import sqlite3
@@ -148,6 +149,113 @@ def checksum_of(path: Path) -> str:
     return sha.hexdigest()
 
 
+def read_csv_any(source) -> pd.DataFrame:
+    """读取 CSV（文件路径或字节流）：utf-8-sig → utf-8 → gb18030 依次尝试，列名统一清洗。
+
+    上传预览与入库共用同一条规则，避免出现「预览失败但入库成功」这种自相矛盾的提示。
+    """
+    last: Exception | None = None
+    for encoding in ('utf-8-sig', 'utf-8', 'gb18030'):
+        try:
+            if isinstance(source, (bytes, bytearray)):
+                df = pd.read_csv(io.BytesIO(bytes(source)), sep=None, engine='python',
+                                 encoding=encoding)
+            else:
+                df = pd.read_csv(source, sep=None, engine='python', encoding=encoding)
+        except (UnicodeDecodeError, csv.Error, pd.errors.EmptyDataError,
+                pd.errors.ParserError) as exc:
+            last = exc
+            continue
+        df.columns = _clean_columns(df.columns)
+        return df
+    raise ValueError(f'CSV 解析失败，请检查文件编码与分隔符：{last}')
+
+
+_read_csv_any = read_csv_any
+
+
+def _sidecar(dataset_id: str) -> Path:
+    """上传数据的元信息旁文件：注册表被删/换机器时用它恢复名称与目标列。"""
+    return UPLOAD_DIR / f'{dataset_id}.json'
+
+
+def _read_sidecar(dataset_id: str) -> dict:
+    path = _sidecar(dataset_id)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_sidecar(record: dict) -> None:
+    payload = {key: record.get(key) for key in ('dataset_id', 'name', 'target_col',
+                                                'task_type', 'created_at')}
+    try:
+        _sidecar(record['dataset_id']).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError:
+        pass
+
+
+_SYNCED = False
+
+
+def sync_uploads(force: bool = False) -> list[str]:
+    """把 uploads 目录里存在、但注册表里没有的 CSV 自动补登记。
+
+    registry.db 不入库（换机器会重建），而上传的 CSV 会跟着仓库走；
+    没有这一步，克隆后这些 CSV 就成了界面上看不见的孤儿文件。
+    返回本次补登记的数据集编号。
+    """
+    global _SYNCED
+    if _SYNCED and not force:
+        return []
+    _SYNCED = True
+    added: list[str] = []
+    if not UPLOAD_DIR.exists():
+        return added
+    with connection() as conn:
+        rows = {row['dataset_id']: dict(row)
+                for row in conn.execute('SELECT * FROM datasets').fetchall()}
+        for path in sorted(UPLOAD_DIR.glob('u_*.csv')):
+            dataset_id = path.stem
+            meta = _read_sidecar(dataset_id)
+            existing = rows.get(dataset_id)
+            if existing and Path(existing['file_path']).exists():
+                if not meta:
+                    _write_sidecar(existing)   # 老数据补一份旁文件，方便下次恢复
+                continue
+            try:
+                df = _read_csv_any(path)
+            except (OSError, ValueError):
+                continue
+            if df.empty or df.shape[1] < 2:
+                continue
+            side_target = meta.get('target_col')
+            target = side_target if side_target in df.columns else df.columns[-1]
+            record = {
+                'dataset_id': dataset_id,
+                'name': str(meta.get('name') or f'未命名数据集（{dataset_id}）'),
+                'source': 'upload',
+                'task_type': str(meta.get('task_type') or infer_task_type(df, target)),
+                'n_samples': len(df),
+                'n_features': df.shape[1] - 1,
+                'target_col': target,
+                'file_path': str(path),
+                'checksum': checksum_of(path),
+                'created_at': str(meta.get('created_at')
+                                  or datetime.fromtimestamp(path.stat().st_mtime)
+                                  .isoformat(timespec='seconds')),
+            }
+            _insert(conn, record)
+            _write_sidecar(record)
+            added.append(dataset_id)
+    return added
+
+
 def init_db() -> None:
     """建表并初始化注册表，首次运行或数据库丢失时调用。"""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -155,6 +263,7 @@ def init_db() -> None:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with connection() as conn:
         conn.executescript(SCHEMA)
+    sync_uploads()
 
 
 def _insert(conn, record: dict) -> None:
@@ -256,20 +365,10 @@ def save_dataset(content: bytes, filename: str, name: str | None = None,
     init_db()
     raw = DATA_DIR / f'_tmp_{_slug(filename)}'
     raw.write_bytes(content)
-    df = None
     try:
-        # 编码不支持、空文件、无法识别分隔符等解析失败统一落入 df=None，转成可读 ValueError
-        for encoding in ('utf-8-sig', 'utf-8', 'gb18030'):
-            try:
-                df = pd.read_csv(raw, sep=None, engine='python', encoding=encoding)
-                break
-            except (UnicodeDecodeError, csv.Error, pd.errors.EmptyDataError):
-                continue
+        df = _read_csv_any(raw)
     finally:
         raw.unlink(missing_ok=True)
-    if df is None:
-        raise ValueError('CSV 解析失败，请检查文件编码与分隔符')
-    df.columns = _clean_columns(df.columns)
     df = df.dropna(axis=1, how='all')
     if df.empty or df.shape[1] < 2:
         raise ValueError('数据至少需要一列特征与一列目标')
@@ -303,6 +402,7 @@ def save_dataset(content: bytes, filename: str, name: str | None = None,
     }
     with connection() as conn:
         _insert(conn, record)
+    _write_sidecar(record)
     return record
 
 
@@ -314,6 +414,7 @@ def delete_dataset(dataset_id: str) -> bool:
     path = Path(meta['file_path'])
     if path.exists():
         path.unlink()
+    _sidecar(dataset_id).unlink(missing_ok=True)
     with connection() as conn:
         conn.execute('DELETE FROM datasets WHERE dataset_id = ?', (dataset_id,))
     return True
@@ -330,6 +431,8 @@ def rename_dataset(dataset_id: str, new_name: str) -> dict:
     with connection() as conn:
         conn.execute('UPDATE datasets SET name = ? WHERE dataset_id = ?', (name, dataset_id))
     meta['name'] = name
+    if meta.get('source') == 'upload':
+        _write_sidecar(meta)   # 名称同步进旁文件，重建注册表时不会丢
     return meta
 
 

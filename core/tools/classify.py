@@ -102,18 +102,34 @@ def logistic(ctx: dict, C: float = 1.0, max_iter: int = 300) -> dict:
 def classification_metrics(ctx: dict, average: str = 'macro') -> dict:
     pred = ctx.get('pred')
     y_true = ctx.get('y_true')
+    target = ctx.get('target')
     if pred is None or y_true is None:
         raise KeyError('pred/y_true')
     ensure_discrete_target(pd.Series(y_true), str(ctx.get('target') or '目标列'), '分类指标')
     avg = average
+    # 多数类基线：全判最常见的类别能拿到的准确率。不平衡数据上，模型准确率若
+    # 贴着这个数，说明它其实只学会了"猜多数类"，必须让用户看见这个参照值。
+    dist = pd.Series(y_true).value_counts(normalize=True)
+    baseline = float(dist.iloc[0]) if len(dist) else 0.0
     metrics = {
         'accuracy': round(float(accuracy_score(y_true, pred)), 4),
         'precision': round(float(precision_score(y_true, pred, average=avg, zero_division=0)), 4),
         'recall': round(float(recall_score(y_true, pred, average=avg, zero_division=0)), 4),
         'f1': round(float(f1_score(y_true, pred, average=avg, zero_division=0)), 4),
+        'baseline_accuracy': round(baseline, 4),
+        'average': avg,
         'n_samples': int(len(y_true)),
         'classes': [str(c) for c in pd.unique(y_true)],
     }
+    # 训练集准确率：和测试集一比就能看出有没有过拟合（训练 100%、测试 75% 是典型的背答案）
+    model = ctx.get('model')
+    train = ctx.get('train')
+    features = ctx.get('features')
+    if model is not None and train is not None and features and target in train.columns:
+        try:
+            metrics['train_accuracy'] = round(float(model.score(train[features], train[target])), 4)
+        except Exception:  # noqa: BLE001 - 取不到就不给，不影响主指标
+            pass
     return result(data=pd.DataFrame([metrics]).T.reset_index().rename(columns={'index': '指标', 0: '数值'}),
                   metrics=metrics, message=f'已在 {len(y_true)} 条测试样本上计算分类指标')
 
@@ -144,6 +160,8 @@ def confusion(ctx: dict, normalize: bool = False) -> dict:
     path = save_figure(fig, 'T14_confusion')
     return result(data=pd.DataFrame(cm, index=labels, columns=labels).reset_index().rename(columns={'index': '真实\\预测'}),
                   figure=path,
-                  metrics={'classes': [str(v) for v in labels], 'normalized': normalize},
+                  metrics={'classes': [str(v) for v in labels], 'normalized': normalize,
+                           # 计数写进指标：运行记录 JSON 里也要能复现矩阵，不能只留一张图
+                           'confusion_matrix': cm.tolist()},
                   state={'cm': cm, 'labels': labels},
                   message=f'已生成 {len(labels)} 类混淆矩阵')

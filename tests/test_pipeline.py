@@ -46,26 +46,27 @@ def test_cluster_flow_with_pca():
     assert out['metrics']['n_clusters'] == 3
 
 
-def test_preprocess_after_split_raises_warning():
-    """划分之后再做标准化不会影响训练/测试集，必须给出提示而不是静默失效。"""
+def test_scaling_after_split_is_correct_and_before_split_leaks():
+    """标准化只能在划分之后做：之前做会泄漏测试集信息（提示），之后做才真正生效。"""
     dataset_manager.ensure_builtin()
-    ok = Pipeline('wine').add_step('T02').add_step('T05').add_step('T11').add_step('T13').run(save_record=False)
-    late = Pipeline('wine').add_step('T05').add_step('T02').add_step('T11').add_step('T13').run(save_record=False)
-    assert ok['warnings'] == []
-    assert late['warnings'] and '划分' in late['warnings'][0]
-    # 顺序错了，标准化确实没作用到训练/测试集，指标回到未标准化水平
+    leaky = Pipeline('wine').add_step('T02').add_step('T05').add_step('T11').add_step('T13').run(save_record=False)
+    ok = Pipeline('wine').add_step('T05').add_step('T02').add_step('T11').add_step('T13').run(save_record=False)
     no_scale = Pipeline('wine').add_step('T05').add_step('T11').add_step('T13').run(save_record=False)
-    assert late['metrics']['accuracy'] == no_scale['metrics']['accuracy']
-    assert late['metrics']['accuracy'] != ok['metrics']['accuracy']
+    # 划分前标准化：必须提示数据泄漏，不能用"没生效"来搪塞
+    assert any('数据泄漏' in text for text in leaky['warnings'])
+    assert not any('数据泄漏' in text for text in ok['warnings'])
+    # 划分后标准化：参数只在训练集上拟合，训练/测试集确实变了，指标随之变化
+    assert ok['metrics']['accuracy'] != no_scale['metrics']['accuracy']
 
 
 def test_cluster_after_split_raises_warning():
     """划分之后聚类会用全量样本，需提示而不是让用户误以为用了训练集。"""
     dataset_manager.ensure_builtin()
-    out = Pipeline('iris').add_step('T05').add_step('T02').add_step('T15').add_step('T18').run(save_record=False)
+    out = Pipeline('iris').add_step('T05').add_step('T01').add_step('T15').add_step('T18').run(save_record=False)
     assert out['status'] == 'success'
     warnings = out['warnings']
     assert any('全部样本' in text for text in warnings)
+    # 缺失填充不认训练/测试集，划分后做等于只作用于全量数据，必须说清
     assert any('只作用于完整数据' in text for text in warnings)
 
 
@@ -105,3 +106,26 @@ def test_split_with_missing_target_skips_stratify():
         assert '缺失值填充' in out['trace'][0]['message']
     finally:
         dataset_manager.delete_dataset(record['dataset_id'])
+
+
+def test_validate_columns_catches_typo_before_run():
+    """列名打错属于语义错误：要在运行前给出中文提示与可用列，而不是等工具抛错。"""
+    dataset_manager.ensure_builtin()
+    pipe = Pipeline('iris').add_step('T21', {'x': '花瓣长度', 'y': '花萼宽度'})
+    df, _ = dataset_manager.get_dataset('iris')
+    problems = pipe.validate_columns(df.columns)
+    assert problems and '没有的列' in problems[0]
+    out = pipe.run(save_record=False)
+    assert out['status'] == 'error'
+    assert '可用列' in out['message'] and 'sepal_width_cm' in out['message']
+    assert out['trace'] == []
+
+
+def test_confusion_matrix_counts_are_recorded_in_metrics():
+    """混淆矩阵计数要进指标，否则运行记录里只剩一张图、无法复现数字。"""
+    dataset_manager.ensure_builtin()
+    out = Pipeline('iris').add_step('T05').add_step('T08').add_step('T14').run(save_record=False)
+    assert out['status'] == 'success'
+    matrix = out['metrics']['confusion_matrix']
+    assert len(matrix) == 3 and all(len(row) == 3 for row in matrix)
+    assert sum(sum(row) for row in matrix) == out['metrics']['test_rows']

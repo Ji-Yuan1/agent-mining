@@ -118,3 +118,54 @@ def test_chinese_columns_are_kept():
         assert list(df.columns) == ['月费_元', '是否续费']
     finally:
         dataset_manager.delete_dataset(record['dataset_id'])
+
+
+def test_gbk_csv_preview_and_import_agree():
+    """GBK 文件：预览（读字节）与入库必须走同一套编码探测，不能一个成一个败。"""
+    text = '身高,体重,是否超标\n170,65,否\n180,90,是\n'
+    payload = text.encode('gb18030')
+    preview = dataset_manager.read_csv_any(payload)
+    assert list(preview.columns) == ['身高', '体重', '是否超标']
+    record = dataset_manager.save_dataset(payload, 'gbk.csv', 'GBK 数据', '是否超标')
+    try:
+        df, _ = dataset_manager.get_dataset(record['dataset_id'])
+        assert df.shape == (2, 3) and list(df.columns) == list(preview.columns)
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])
+
+
+def test_upload_sidecar_records_name_and_target():
+    """上传数据的名称与目标列要写进旁文件：注册表丢失时据此恢复，而不是变成乱码 id。"""
+    payload = 'a,b,target\n1,2,0\n3,4,1\n5,6,0\n'.encode('utf-8')
+    record = dataset_manager.save_dataset(payload, 'sidecar.csv', '旁文件集', 'target')
+    try:
+        sidecar = dataset_manager._read_sidecar(record['dataset_id'])
+        assert sidecar['name'] == '旁文件集'
+        assert sidecar['target_col'] == 'target'
+        dataset_manager.rename_dataset(record['dataset_id'], '改名后')
+        assert dataset_manager._read_sidecar(record['dataset_id'])['name'] == '改名后'
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])
+    assert not dataset_manager._sidecar(record['dataset_id']).exists()
+
+
+def test_orphan_upload_csv_is_registered_again(tmp_path, monkeypatch):
+    """注册表被删（换机器）后，uploads 目录里的 CSV 应自动补登记，不再是看不见的孤儿。"""
+    uploads = tmp_path / 'uploads'
+    uploads.mkdir()
+    (uploads / 'u_0123456789.csv').write_text(
+        '身高,体重,是否超标\n170,65,否\n180,90,是\n', encoding='utf-8')
+    monkeypatch.setattr(dataset_manager, 'UPLOAD_DIR', uploads)
+    monkeypatch.setattr(dataset_manager, '_SYNCED', False)
+    try:
+        added = dataset_manager.sync_uploads(force=True)
+        assert 'u_0123456789' in added
+        meta = dataset_manager.find_dataset('u_0123456789')
+        assert meta is not None
+        # 没有旁文件时按最后一列当目标列、名称回退成「未命名数据集」，而不是把 id 当名字
+        assert meta['target_col'] == '是否超标'
+        assert meta['task_type'] == 'classification'
+        assert meta['name'].startswith('未命名数据集')
+    finally:
+        dataset_manager.delete_dataset('u_0123456789')
+        monkeypatch.setattr(dataset_manager, '_SYNCED', False)

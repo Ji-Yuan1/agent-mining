@@ -14,6 +14,8 @@ from sklearn.metrics import f1_score, make_scorer, precision_score, recall_score
 from sklearn.model_selection import KFold, StratifiedKFold, cross_validate
 from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
@@ -64,26 +66,46 @@ def _plot_folds(frame: pd.DataFrame, mean: float, std: float, algorithm: str) ->
                params=[Param('algo', 'choice', 'T10', '用哪个分类器', list(MODEL_FACTORY)),
                        Param('folds', 'int', 5, '折数', min=2, max=10),
                        Param('stratify', 'bool', True, '是否分层（保持各折类别比例）'),
+                       Param('scale', 'bool', False, '是否在每一折内部先标准化（避免数据泄漏）'),
                        Param('random_state', 'int', 42, '随机种子', min=0, max=9999)],
                outputs=['metrics', 'figure'], task_types=['classification'], priority='P1'))
 def cross_validation(ctx: dict, algo: str = 'T10', folds: int = 5,
-                     stratify: bool = True, random_state: int = 42) -> dict:
+                     stratify: bool = True, scale: bool = False,
+                     random_state: int = 42) -> dict:
     data = ctx.get('data')
     target = ctx.get('target')
     if data is None:
         raise KeyError('data')
-    if not target or target not in data.columns:
+    if not target:
         raise ValueError('数据未指定目标列，无法做交叉验证')
+    if target not in data.columns:
+        # 目标列原来在、执行到这里却没了：几乎都是前面的编码/降维把目标列吃掉或改名了
+        raise ValueError(f'目标列「{target}」已不在数据里（当前 {data.shape[1]} 列），'
+                         '很可能是前面的编码/降维步骤把它一起处理掉了，请检查预处理参数')
     if algo not in MODEL_FACTORY:
         raise ValueError(f'未知分类器 {algo}')
 
     features = feature_columns(data, target)
     ensure_discrete_target(data[target], str(target), '交叉验证')
+    # dropna 会静默丢行：缺失样本被丢掉后样本量变小，指标反而可能变好看，
+    # 而用户看到"共 N 条样本"时并不知道原本不是这么多条。这里显式记账。
+    rows_input = int(len(data))
     frame = data[features + [target]].dropna()
+    rows_dropped = rows_input - len(frame)
     if len(frame) < folds * 2:
         raise ValueError(f'样本只有 {len(frame)} 条，不够分 {folds} 折，请减少折数')
 
+    # 多数类基线：把所有样本都判成最常见的类别能拿到的准确率。
+    # 类别不平衡时，模型准确率常常只等于这个基线，必须让用户看见这个对照值。
+    share = frame[target].value_counts(normalize=True)
+    baseline = float(share.iloc[0]) if len(share) else 0.0
+
     name, factory = MODEL_FACTORY[algo]
+    estimator = factory()
+    if scale:
+        # 每一折内部先用训练部分拟合标准化、再转换，折外数据不参与参数计算，
+        # 这是"先标准化再交叉验证"的正确写法
+        estimator = make_pipeline(StandardScaler(), estimator)
     if stratify:
         # 每类样本数少于折数时无法分层，自动退回普通分折并说明
         counts = frame[target].value_counts()
@@ -95,7 +117,7 @@ def cross_validation(ctx: dict, algo: str = 'T10', folds: int = 5,
     else:
         cv = KFold(n_splits=folds, shuffle=True, random_state=random_state)
 
-    scores = cross_validate(factory(), frame[features], frame[target], cv=cv,
+    scores = cross_validate(estimator, frame[features], frame[target], cv=cv,
                             scoring=_scorers(), error_score='raise')
 
     table = pd.DataFrame({
@@ -112,6 +134,12 @@ def cross_validation(ctx: dict, algo: str = 'T10', folds: int = 5,
 
     figure = _plot_folds(table, acc_mean, acc_std, name)
     note = '' if stratify else '（各类样本数少于折数，已自动改为普通分折）'
+    if scale:
+        note += '（每一折内部先标准化，标准化参数只用该折的训练部分）'
+    drop_note = ''
+    if rows_dropped:
+        drop_note = (f'；原始 {rows_input} 行，其中 {rows_dropped} 行含缺失值已被丢弃'
+                     f'（占 {rows_dropped / rows_input:.1%}），建议先做「缺失值填充 T01」')
     return result(
         data=table.rename(columns={'fold': '折次', 'accuracy': '准确率',
                                    'precision': '精确率', 'recall': '召回率', 'f1': 'F1'}),
@@ -120,11 +148,15 @@ def cross_validation(ctx: dict, algo: str = 'T10', folds: int = 5,
             'cv_folds': folds,
             'cv_algorithm': name,
             'cv_samples': int(len(frame)),
+            'cv_rows_input': rows_input,
+            'cv_rows_dropped': rows_dropped,
+            'cv_baseline_accuracy': round(baseline, 4),
             'cv_accuracy_mean': round(acc_mean, 4),
             'cv_accuracy_std': round(acc_std, 4),
             'cv_f1_mean': round(f1_mean, 4),
             'cv_f1_std': round(f1_std, 4),
         },
         message=(f'{folds} 折交叉验证完成{note}：准确率 {acc_mean:.4f} ± {acc_std:.4f}，'
-                 f'F1 {f1_mean:.4f} ± {f1_std:.4f}；共 {len(frame)} 条样本，每折轮流当一次测试集'),
+                 f'F1 {f1_mean:.4f} ± {f1_std:.4f}；共 {len(frame)} 条样本，每折轮流当一次测试集'
+                 f'（多数类基线 {baseline:.2%}）{drop_note}'),
     )

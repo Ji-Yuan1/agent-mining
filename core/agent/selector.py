@@ -102,14 +102,14 @@ def _build_full_plan(intent: dict, meta: dict) -> dict:
                     '输出聚类结果图']
     else:
         chosen = algo if algo in {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'} else 'T10'
-        steps += [{'tool_id': 'T02', 'params': {}},
-                  {'tool_id': 'T05', 'params': {'test_size': 0.3, 'random_state': 42, 'stratify': True}},
+        steps += [{'tool_id': 'T05', 'params': {'test_size': 0.3, 'random_state': 42, 'stratify': True}},
+                  {'tool_id': 'T02', 'params': {}},
                   {'tool_id': chosen, 'params': {}},
                   {'tool_id': 'T13', 'params': {'average': 'macro'}},
                   {'tool_id': 'T14', 'params': {'normalize': False}},
                   {'tool_id': 'T22', 'params': {'method': 'pearson'}}]
-        reasons += ['先标准化，避免量纲影响距离类模型',
-                    '划分训练集与测试集，固定随机种子保证可复现',
+        reasons += ['划分训练集与测试集，固定随机种子保证可复现',
+                    '先划分再标准化：参数只在训练集上拟合，避免测试集信息泄漏',
                     f'按算法线索选配分类器 {chosen}（未指定时用随机森林作基线）',
                     '输出准确率、精确率、召回率与 F1',
                     '输出混淆矩阵，查看各类别误判',
@@ -208,10 +208,17 @@ def build_plan(intent: dict, meta: dict) -> dict:
         chosen = algo if algo in {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'} else 'T08'
         if intent.get('cross_validate'):
             folds = intent.get('cv_folds') or 5
+            # 交叉验证会自动切分数据，标准化必须在每一折内部做；把前面的
+            # 标准化/归一化步骤并进 T25，否则参数会用上每一折的测试部分（泄漏）
+            need_scale = (intent.get('standardize') or intent.get('normalize')
+                          or algo in DISTANCE_TOOLS)
+            steps = [s for s in steps if s['tool_id'] not in ('T02', 'T03')]
             steps.append({'tool_id': 'T25', 'params': {'algo': chosen, 'folds': folds,
-                                                      'stratify': True, 'random_state': 42}})
+                                                      'stratify': True, 'scale': need_scale,
+                                                      'random_state': 42}})
             reasons.append(f'语句要求交叉验证：用 {chosen} 把数据轮流切成 {folds} 折、每折当一次测试集，'
-                           '输出各折指标与均值±标准差；这一步自带建模，不需要再单独划分训练测试集')
+                           '输出各折指标与均值±标准差；这一步自带建模，不需要再单独划分训练测试集'
+                           + ('，标准化在每一折内部完成以免泄漏' if need_scale else ''))
             return {'steps': steps, 'reasons': reasons, 'supported': True}
 
         steps.append({'tool_id': 'T05', 'params': {'test_size': 0.3, 'random_state': 42, 'stratify': True}})
@@ -222,7 +229,7 @@ def build_plan(intent: dict, meta: dict) -> dict:
         reasons.append('评估分类指标，输出准确率、精确率、召回率与 F1')
         steps.append({'tool_id': 'T14', 'params': {'normalize': False}})
         reasons.append('输出混淆矩阵，便于查看各类别误判')
-        return {'steps': steps, 'reasons': reasons, 'supported': True}
+        return {'steps': _scale_after_split(steps), 'reasons': reasons, 'supported': True}
 
     # 聚类任务
     n_components = intent.get('n_components')
@@ -243,6 +250,24 @@ def build_plan(intent: dict, meta: dict) -> dict:
     steps.append({'tool_id': 'T23', 'params': {'label_col': 'cluster'}})
     reasons.append('输出聚类结果图')
     return {'steps': steps, 'reasons': reasons, 'supported': True}
+
+
+def _scale_after_split(steps: list[dict]) -> list[dict]:
+    """把标准化/归一化挪到「训练测试划分」之后。
+
+    标准化若在划分之前做，均值和方差是用包含测试集的全量数据算出来的，
+    测试集信息会漏进训练过程（数据泄漏），指标虚高。工具本身已支持在划分后
+    只用训练集拟合，所以顺序要跟它对上。
+    """
+    ids = [s['tool_id'] for s in steps]
+    if 'T05' not in ids:
+        return steps
+    scale = [s for s in steps if s['tool_id'] in ('T02', 'T03')]
+    if not scale:
+        return steps
+    rest = [s for s in steps if s['tool_id'] not in ('T02', 'T03')]
+    at = next(i for i, s in enumerate(rest) if s['tool_id'] == 'T05')
+    return rest[:at + 1] + scale + rest[at + 1:]
 
 
 def describe_plan(plan: dict, specs: dict) -> str:

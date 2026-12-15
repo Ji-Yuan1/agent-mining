@@ -58,6 +58,22 @@ def standardize(ctx: dict, columns: list | None = None) -> dict:
     if not cols:
         raise ValueError('没有可用于标准化的数值列')
     scaler = StandardScaler()
+    # 已经划分训练集/测试集时，标准化参数只能在训练集上算，再分别转换两边。
+    # 用全量数据算均值方差会把测试集的信息带进训练过程（数据泄漏），指标会虚高。
+    train, test = ctx.get('train'), ctx.get('test')
+    if train is not None and test is not None:
+        cols = [c for c in cols if c in train.columns and c in test.columns]
+        if not cols:
+            raise ValueError('没有可同时用于训练集与测试集的数值列')
+        train, test = train.copy(), test.copy()
+        scaler.fit(train[cols])
+        train[cols] = scaler.transform(train[cols])
+        test[cols] = scaler.transform(test[cols])
+        df[cols] = scaler.transform(df[cols])
+        return result(data=df,
+                      metrics={'n_features': len(cols), 'scaler_fit_on': '仅训练集'},
+                      state={'train': train, 'test': test},
+                      message=f'已用训练集拟合标准化参数并分别转换：训练集 {len(train)} 条、测试集 {len(test)} 条（未使用测试集统计量）')
     scaled = scaler.fit_transform(df[cols])
     for index, col in enumerate(cols):
         df[col] = scaled[:, index]
@@ -80,6 +96,20 @@ def normalize(ctx: dict, low: float = 0.0, high: float = 1.0, columns: list | No
     target = ctx.get('target')
     cols = columns or numeric_columns(df, [target] if target else None)
     scaler = MinMaxScaler(feature_range=(low, high))
+    train, test = ctx.get('train'), ctx.get('test')
+    if train is not None and test is not None:
+        cols = [c for c in cols if c in train.columns and c in test.columns]
+        if not cols:
+            raise ValueError('没有可同时用于训练集与测试集的数值列')
+        train, test = train.copy(), test.copy()
+        scaler.fit(train[cols])
+        train[cols] = scaler.transform(train[cols])
+        test[cols] = scaler.transform(test[cols])
+        df[cols] = scaler.transform(df[cols])
+        return result(data=df,
+                      metrics={'n_features': len(cols), 'scaler_fit_on': '仅训练集'},
+                      state={'train': train, 'test': test},
+                      message=f'已用训练集拟合归一化参数并分别转换：训练集 {len(train)} 条、测试集 {len(test)} 条（未使用测试集统计量）')
     scaled = scaler.fit_transform(df[cols])
     for index, col in enumerate(cols):
         df[col] = scaled[:, index]
@@ -97,9 +127,27 @@ def normalize(ctx: dict, low: float = 0.0, high: float = 1.0, columns: list | No
 def encode_categorical(ctx: dict, method: str = 'label', columns: list | None = None) -> dict:
     df = ctx['data'].copy()
     target = ctx.get('target')
-    cols = columns or [c for c in df.columns if c != target and not pd.api.types.is_numeric_dtype(df[c])]
+    cols = [c for c in df.columns if c != target and not pd.api.types.is_numeric_dtype(df[c])
+            ] if columns is None else list(columns)
+    # 目标列永远不参与编码：独热编码会把它拆成「目标列_类别」两列、原列名消失，
+    # 后面的建模与交叉验证就再也读不到目标列。参数写错时在这里兜住，不靠调用方自觉。
+    dropped = [c for c in cols if c == target]
+    if dropped:
+        cols = [c for c in cols if c != target]
+    cols = [c for c in cols if c in df.columns]
+    auto_used = False
     if not cols:
-        return result(data=df, metrics={'encoded': 0}, message='没有需要编码的文本列')
+        # 参数里只写了目标列（或写的列都不存在）：不报错，退回自动识别文本列，
+        # 否则下一步建模会直接卡在「特征列含非数值字段」
+        auto = [c for c in df.columns if c != target
+                and not pd.api.types.is_numeric_dtype(df[c])]
+        if auto:
+            cols = auto
+            auto_used = True
+        else:
+            note = f'（已跳过目标列「{target}」，它不能参与编码）' if dropped else ''
+            return result(data=df, metrics={'encoded': 0},
+                          message='没有需要编码的文本列' + note)
     if method == 'label':
         mapping = {}
         for col in cols:
@@ -115,6 +163,10 @@ def encode_categorical(ctx: dict, method: str = 'label', columns: list | None = 
         df[bool_cols] = df[bool_cols].astype(int)
         state = {'onehot_columns': list(cols), 'expanded': df.shape[1] - before}
         message = f'已对 {len(cols)} 列做独热编码，列数由 {before} 增加到 {df.shape[1]}'
+    if dropped:
+        message += f'（已跳过目标列「{target}」，它不能参与编码）'
+    if auto_used:
+        message += '（指定的列不可用，已自动识别文本列）'
     return result(data=df, metrics={'encoded': len(cols)}, state=state, message=message)
 
 

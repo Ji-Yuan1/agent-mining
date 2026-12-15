@@ -144,3 +144,18 @@ def test_continuous_target_gives_readable_error():
     assert out['status'] == 'error'
     assert '连续数值' in out['message']
     assert 'Unknown label type' not in out['message']
+
+
+def test_bool_param_parses_strings_strictly():
+    """布尔参数不能靠 bool() 转：字符串 "否"/"false" 必须变 False，否则流程图上传会静默翻错。"""
+    dataset_manager.ensure_builtin()
+    df, meta = dataset_manager.get_dataset('iris')
+    ctx = {'data': df, 'target': meta['target_col']}
+    for text, expect in [('否', False), ('false', False), ('0', False),
+                         ('是', True), ('true', True), ('1', True)]:
+        out = invoke('T05', ctx, {'stratify': text})
+        assert out['status'] == 'success', out['message']
+        assert out['metrics']['stratified'] is expect, text
+    bad = invoke('T05', ctx, {'stratify': '随便'})
+    assert bad['status'] == 'error'
+    assert '只接受是/否' in bad['message']

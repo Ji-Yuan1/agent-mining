@@ -81,6 +81,26 @@ def get_spec(tool_id: str) -> ToolSpec:
     return REGISTRY[tool_id][0]
 
 
+_TRUE_WORDS = {'1', 'true', 'yes', 'y', 'on', '是', '对', '真', '开', '启用', '需要'}
+_FALSE_WORDS = {'0', 'false', 'no', 'n', 'off', '否', '不', '假', '关', '关闭', '停用', '不需要'}
+
+
+def _to_bool(name: str, value: Any) -> bool:
+    """布尔参数严格解析：字符串 "false"/"否" 必须变 False，不能靠 bool() 一律变 True。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value != 0
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in _TRUE_WORDS:
+            return True
+        if text in _FALSE_WORDS:
+            return False
+        raise ValueError(f'参数 {name} 只接受是/否（true/false、是/否、1/0），收到「{value}」')
+    raise ValueError(f'参数 {name} 只接受是/否，收到 {type(value).__name__}')
+
+
 def _cast_value(param: Param, value: Any) -> Any:
     if value is None:
         return None
@@ -89,7 +109,7 @@ def _cast_value(param: Param, value: Any) -> Any:
     elif param.type == 'float':
         value = float(value)
     elif param.type == 'bool':
-        value = bool(value)
+        value = _to_bool(param.name, value)
     elif param.type == 'str':
         value = str(value)
     elif param.type == 'choice':
