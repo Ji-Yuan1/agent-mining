@@ -132,7 +132,13 @@ class Pipeline:
         if problems:
             return {'status': 'error', 'message': '；'.join(problems), 'trace': [], 'metrics': {}, 'figures': []}
 
-        df, meta = dataset_manager.get_dataset(self.dataset_id)
+        try:
+            df, meta = dataset_manager.get_dataset(self.dataset_id)
+        except (KeyError, FileNotFoundError) as exc:
+            # 数据集被删、文件被移走时（典型场景：加载几天前保存的流程 JSON）要给出可读提示，
+            # 而不是让 KeyError 冒到界面上变成异常堆栈
+            return {'status': 'error', 'message': f'数据集不可用：{exc}', 'trace': [], 'metrics': {},
+                    'figures': []}
         column_problems = self.validate_columns(df.columns)
         if column_problems:
             return {'status': 'error', 'message': '；'.join(column_problems),

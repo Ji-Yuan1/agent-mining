@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 交互界面 | `app.py` | Streamlit 页面：数据集区、工具区、结果区与独立自然语言输入区，手动与自动两种模式；自然语言区带「数据诊断」面板（`core/advisor.py`），按数据集实况提示能做/不能做与推荐流程 |
 | 数据管理 | `core/dataset_manager.py` | SQLite 数据集注册表，内置 sklearn 数据集导入、CSV 入库、统一取数接口 |
-| 方法工具化 | `core/tool_registry.py`、`core/tools/` | 29 个工具，统一工具描述与返回结构，参数可声明、可单独调用 |
+| 方法工具化 | `core/tool_registry.py`、`core/tools/` | 30 个工具，统一工具描述与返回结构，参数可声明、可单独调用 |
 | 完整流程 | `core/pipeline.py` | 步骤栈编排，可替换、回退、保存为 JSON 并复现，运行记录落盘 |
 | 智能体自动化 | `core/agent/` | 内置词典解析、数据集打分检索、能力矩阵选配、执行编排与模板化解释 |
 
@@ -35,7 +35,11 @@ project3_agent_mining/
 │  ├─ smoke_check.py       冒烟检查
 │  ├─ verify_cases.py      八条验证用例与记录生成
 │  ├─ verify_llm.py        大模型解析链路离线验证
-│  └─ mock_llm_server.py   本地 mock 的 OpenAI 兼容接口
+│  ├─ mock_llm_server.py   本地 mock 的 OpenAI 兼容接口
+│  ├─ audit_tools.py       30 个工具的参数与返回结构审计
+│  ├─ nl_test_matrix.py    自然语言用例矩阵
+│  ├─ ui_gui_verify.py     界面截图验证（截图不入库，需要时重新生成）
+│  └─ make_*.py、demo_*.py 演示数据集的生成与检查
 ├─ .env.example            大模型接口配置模板
 ├─ pyproject.toml          pytest 与 ruff 配置
 ├─ requirements.txt
@@ -79,6 +83,9 @@ python examples/run_tool.py
 | 评估 | T13 分类指标、T14 混淆矩阵、T18 轮廓系数、T25 交叉验证、T28 回归指标 |
 | 聚类 | T15 K 均值、T16 密度聚类、T17 层次聚类 |
 | 可视化 | T19 直方图、T20 箱线图、T21 散点图、T22 相关性热力图、T23 聚类结果图、T24 混淆矩阵图、T29 预测真实对比图 |
+| 概览 | T30 数据概览 |
+
+以上共 30 个（`core/tool_registry.py` 的注册表为准，可用 `python scripts\audit_tools.py` 核对）。
 
 所有工具遵循同一契约：入参按声明校验，返回状态、数据、图表、指标、说明与上下文，异常统一转为可读提示。
 
@@ -134,17 +141,19 @@ python examples/run_tool.py
 - 大模型解析是可选增强：依赖联网与 Key，输出经 JSON 校验后才使用，同一句话的解析结果不保证逐次一致；需要可复现演示时用规则链路。模型若「补」出原句里根本没提的算法或预处理（例如句子里没说决策树却返回决策树），代码会按原句用词校验并丢弃，避免同一句话因模型自由发挥选到不同分类器。
 - 部分内置数据集（如 california_housing）依赖在线下载，受限网络下会被跳过，见 `data/builtin_skip.json`。
 
-## 九、三人分工对应
+## 九、模块分工对应
 
-| 成员 | 承担模块 | 主要代码 |
-| --- | --- | --- |
-| 成员A | 模块二、模块三 | `core/dataset_manager.py`、`core/tool_registry.py`、`core/tools/` |
-| 成员B | 模块一、模块四 | `app.py`、`core/pipeline.py` |
-| 成员C | 模块五 | `core/agent/`、`scripts/verify_cases.py` |
+任务书要求 4-5 人一组。下表按模块列出分工，组员姓名与学号在提交的实验报告中填写；人数多于三人的组可把模块二、三再拆给第四、第五人，代码位置不变。
+
+| 承担模块 | 主要代码 |
+| --- | --- |
+| 模块二、模块三 | `core/dataset_manager.py`、`core/tool_registry.py`、`core/tools/` |
+| 模块一、模块四 | `app.py`、`core/pipeline.py` |
+| 模块五 | `core/agent/`、`scripts/verify_cases.py` |
 
 ## 十、界面自测记录
 
-2026-11-28 在浏览器里真实点击验证过两条入口：手动九步链条在「健身会员流失演示」上跑出 accuracy 0.9222、precision 0.9101、recall 0.9167、F1 0.9132，与命令行脚本逐项一致；自然语言入口自动选配出「缺失值填充 → 类别编码 → 训练测试划分 → 决策树 → 分类指标 → 混淆矩阵」并跑通。过程、截图与一致性核对见 `outputs/界面验证记录.md` 与 `outputs/gui_verify/`。
+2026-11-28 在浏览器里真实点击验证过两条入口：手动九步链条在「健身会员流失演示」上跑出 accuracy 0.9222、precision 0.9101、recall 0.9167、F1 0.9132，与命令行脚本逐项一致；自然语言入口自动选配出「缺失值填充 → 类别编码 → 训练测试划分 → 决策树 → 分类指标 → 混淆矩阵」并跑通。过程与一致性核对见 `outputs/界面验证记录.md`；截图体积大不入库，需要时运行 `python scripts\ui_gui_verify.py` 在本地重新生成到 `outputs/gui_verify/`。
 
 2026-11-30 补验交叉验证：乳腺癌数据集上手动走「训练测试划分 → 朴素贝叶斯 → 分类指标 → 混淆矩阵 → 交叉验证」五步，单次划分 accuracy 0.9357，5 折交叉验证 0.9561 ± 0.0138，两张图与运行记录 `outputs/runs/run_20261130_143949_559.json` 一致；自然语言说「用鸢尾花数据做 5 折交叉验证」选配出「标准化 → 交叉验证」，报出 94.67% ± 2.98%。
 

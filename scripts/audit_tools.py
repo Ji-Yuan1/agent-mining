@@ -16,10 +16,11 @@ import numpy as np
 import pandas as pd
 from sklearn.cluster import DBSCAN, AgglomerativeClustering, KMeans
 from sklearn.decomposition import PCA
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.metrics import (accuracy_score, adjusted_rand_score, confusion_matrix,
-                             f1_score, precision_score, recall_score, silhouette_score)
+                             f1_score, mean_absolute_error, mean_squared_error,
+                             precision_score, r2_score, recall_score, silhouette_score)
 from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import LabelEncoder, MinMaxScaler, StandardScaler
@@ -477,6 +478,91 @@ def fig_info(text: str) -> str:
     return text
 
 
+# ---------------- T26-T29 回归 ----------------
+def regression_tools() -> None:
+    df, _ = dataset_manager.get_dataset('diabetes')
+    df = df.copy()
+    ctx: dict = {'data': df, 'target': 'target'}
+    step(ctx, 'T05', {'test_size': 0.3, 'random_state': 42, 'stratify': False})
+    train, test = ctx['train'], ctx['test']
+    feats = [c for c in train.columns if c != 'target']
+
+    def check_linear():
+        out = step(ctx, 'T26', {'fit_intercept': True})
+        ref = LinearRegression(fit_intercept=True).fit(train[feats], train['target'])
+        ref_pred = ref.predict(test[feats])
+        same = np.allclose(np.asarray(ctx['pred'], dtype=float), ref_pred, atol=1e-8)
+        gap = float(np.abs(np.asarray(ctx['pred'], dtype=float) - ref_pred).max())
+        return same and out['metrics']['algorithm'], \
+            f'{len(ref_pred)} 条预测逐条一致={same}，最大偏差 {gap:.2e}，算法 {out["metrics"]["algorithm"]}'
+
+    def check_forest_reg():
+        out = step(ctx, 'T27', {'n_estimators': 100, 'max_depth': 10})
+        ref = RandomForestRegressor(n_estimators=100, max_depth=10, random_state=42, n_jobs=1)
+        ref.fit(train[feats], train['target'])
+        ref_pred = ref.predict(test[feats])
+        same = np.allclose(np.asarray(ctx['pred'], dtype=float), ref_pred, atol=1e-6)
+        gap = float(np.abs(np.asarray(ctx['pred'], dtype=float) - ref_pred).max())
+        return same, f'{len(ref_pred)} 条预测逐条一致={same}，最大偏差 {gap:.2e}'
+
+    def check_reg_metrics():
+        out = step(ctx, 'T28', {})
+        y_true = np.asarray(ctx['y_true'], dtype=float)
+        pred = np.asarray(ctx['pred'], dtype=float)
+        ref = {'mae': float(mean_absolute_error(y_true, pred)),
+               'rmse': float(np.sqrt(mean_squared_error(y_true, pred))),
+               'r2': float(r2_score(y_true, pred))}
+        ok = all(close(out['metrics'][key], ref[key], 1e-4) for key in ref)
+        return ok, '、'.join(f'{key}={out["metrics"][key]} vs {ref[key]:.4f}' for key in ref)
+
+    def check_pred_plot():
+        out = step(ctx, 'T29', {})
+        kind, xs, ys = ARGS[-1]
+        y_true = np.asarray(ctx['y_true'], dtype=float)
+        pred = np.asarray(ctx['pred'], dtype=float)
+        pair_ok = ((np.allclose(np.sort(xs), np.sort(y_true)) and np.allclose(np.sort(ys), np.sort(pred)))
+                   or (np.allclose(np.sort(xs), np.sort(pred)) and np.allclose(np.sort(ys), np.sort(y_true))))
+        fig_ok, info = figure_nonblank(out['figure'])
+        return kind == 'scatter' and pair_ok and fig_ok, f'散点取真实值与预测值成对={pair_ok}，{info}'
+
+    def check_reject_text_target():
+        bad = pd.DataFrame({'x': [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                            'y': ['甲', '乙', '丙', '丁', '戊', '己']})
+        bad_ctx: dict = {'data': bad, 'target': 'y'}
+        step(bad_ctx, 'T05', {'test_size': 0.5, 'stratify': False})
+        out = invoke('T26', bad_ctx, {})
+        return out['status'] == 'error' and '数值' in out['message'], out['message'][:60]
+
+    guard('T26', '线性回归预测与 sklearn 逐条一致', check_linear)
+    guard('T27', '随机森林回归预测与 sklearn 逐条一致', check_forest_reg)
+    guard('T28', 'MAE/RMSE/R² 与 sklearn 一致', check_reg_metrics)
+    guard('T29', '预测对比图取真实值与预测值成对', check_pred_plot)
+    guard('T26', '目标列不是数值时拒绝执行', check_reject_text_target)
+
+
+# ---------------- T30 数据概览 ----------------
+def profile_tool() -> None:
+    df, _ = dataset_manager.get_dataset('iris')
+
+    def check_profile():
+        out = invoke('T30', {'data': df, 'target': 'target'}, {})
+        table = out['data']
+        names = [str(v).replace('（目标列）', '') for v in table['列名']]
+        ok = (out['metrics']['n_rows'] == len(df) and out['metrics']['n_cols'] == df.shape[1]
+              and len(table) == df.shape[1] and names == list(df.columns))
+        return ok, (f'{out["metrics"]["n_rows"]} 行 {out["metrics"]["n_cols"]} 列，'
+                    f'逐列 {len(table)} 行，缺失合计 {out["metrics"]["n_missing"]}')
+
+    def check_missing():
+        d = df.copy()
+        d.loc[:4, 'sepal_length_cm'] = np.nan
+        out = invoke('T30', {'data': d, 'target': 'target'}, {})
+        return out['metrics']['n_missing'] == 5, f'构造 5 个缺失，统计到 {out["metrics"]["n_missing"]}'
+
+    guard('T30', '概览的规模与逐列统计与数据一致', check_profile)
+    guard('T30', '缺失值总数与数据一致', check_missing)
+
+
 # ---------------- 数据管理与智能体 ----------------
 def dataset_layer() -> None:
     df = iris().head(30)
@@ -561,6 +647,7 @@ def main() -> None:
     print(f'共 {len(specs)} 个：', '、'.join(f'{s.tool_id}{s.name}' for s in specs))
     t01(); t02_t03(); t04(); t05(); t06(); classifiers(); clusters(); visuals()
     cross_validation()
+    regression_tools(); profile_tool()
     dataset_layer(); agent_layer()
 
     total = len(ROWS)

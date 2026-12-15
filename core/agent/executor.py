@@ -310,6 +310,20 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
         elif llm.last_error():
             notes.append('解释：' + llm.last_error())
 
+    # 一句话里点了两个数据集（如「用鸢尾花数据预测房价」）时，选中的是能满足任务动作的那个，
+    # 必须在说明里点出来：否则用户以为分析的是自己说的那份数据，看到的指标就成了张冠李戴
+    mentioned_ids = [d['dataset_id'] for d in parsed.get('datasets', []) if d.get('dataset_id')]
+    if result['status'] == 'success' and len(mentioned_ids) >= 2:
+        mentioned_names = []
+        for mentioned_id in mentioned_ids:
+            hit = dataset_manager.find_dataset(mentioned_id)
+            mentioned_names.append(hit['name'] if hit else mentioned_id)
+        explanation = [
+            f"这句话里提到了不止一个数据集（{'、'.join(mentioned_names)}），本次实际使用的是"
+            f"「{meta['name']}」：按句中的任务动作只有它合适，其余数据集不适合这个任务。"
+            f"如果本来就想分析另一个，请单独说一次数据集名称。"
+        ] + explanation
+
     report('完成', 1.0, f"执行结束：{'成功' if result['status'] == 'success' else result['status']}，"
                         f"共 {len(result.get('trace', []))} 步")
 

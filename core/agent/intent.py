@@ -125,9 +125,16 @@ def parse(text: str) -> dict:
             if len(longest) > len(algorithm_term):
                 algorithm, algorithm_term = tool_id, longest
 
+    # 算法名里可能带着任务词：「逻辑回归」含「回归」、「随机森林回归」含「随机森林」。
+    # 先把命中的算法名遮掉再判任务类型，否则「用逻辑回归给 F1」会被算法名里的「回归」带成回归任务，
+    # 明明是分类器却被判成回归，接着因为数据集是分类数据而整体报「不支持」。
+    masked = lowered
+    if algorithm_term:
+        masked = masked.replace(algorithm_term, '□' * len(algorithm_term))
+
     task_hits = {}
     for task_type, terms in TASK_TERMS.items():
-        matched = _hits(lowered, terms)
+        matched = _hits(masked, terms)
         if matched:
             task_hits[task_type] = matched
 
@@ -136,7 +143,7 @@ def parse(text: str) -> dict:
     viz_terms = task_hits.pop('visualize', [])
 
     # 交叉验证的识别要早于任务类型判定，它本身就是建模意图
-    cv_hit = _hits(lowered, CV_TERMS)
+    cv_hit = _hits(masked, CV_TERMS)
     cv_folds = None
     if cv_hit:
         match = re.search(r'([0-9一二两三四五六七八九十]+)\s*折', lowered)
@@ -147,11 +154,11 @@ def parse(text: str) -> dict:
     # 显式说法优先：句子里明说「分成 N 类 / 聚类」就是聚类，明说图表类型且没有分类动词就是可视化。
     # 否则「把会员流失演示分成 3 类」会被 "流失" 这个分类词抢走，选配成分类器。
     strong_cluster = bool(re.search(
-        r'(?:分成|分为|聚成|划分成|归成)\s*[0-9一二两三四五六七八九十]+\s*(?:类|个簇|簇|组)', lowered)) \
-        or '聚类' in lowered
-    strong_chart = any(term in lowered for term in
+        r'(?:分成|分为|聚成|划分成|归成)\s*[0-9一二两三四五六七八九十]+\s*(?:类|个簇|簇|组)', masked)) \
+        or '聚类' in masked
+    strong_chart = any(term in masked for term in
                        ('散点图', '散点', '直方图', '箱线图', '箱型图', '热力图', '相关性', '关系', '分布'))
-    classify_verb = any(term in lowered for term in ('分类', '判别', '识别', '预测'))
+    classify_verb = any(term in masked for term in ('分类', '判别', '识别', '预测'))
     if strong_cluster:
         task_type = 'clustering'
     elif strong_chart and not classify_verb:
@@ -166,7 +173,7 @@ def parse(text: str) -> dict:
         if task_type == 'profile' and modeling:
             task_type = sorted(modeling, key=lambda k: max(len(t) for t in task_hits[k]), reverse=True)[0]
         # 「画个图看看数据」明确要出图，按可视化处理，不要只给一张概览表
-        elif task_type == 'profile' and any(t in lowered for t in ('画个', '画出来', '绘图', '可视化')):
+        elif task_type == 'profile' and any(t in masked for t in ('画个', '画出来', '绘图', '可视化')):
             task_type = 'visualize'
         # 「预测房价」里“预测”只是通用动词、“房价”才是任务线索：两者同时命中时按回归处理
         generic_pred = {'预测', '预测类别'}
@@ -180,6 +187,15 @@ def parse(text: str) -> dict:
             task_type = 'regression'
         else:
             task_type = 'classification'
+    # 算法名被遮掉之后，句子里可能只剩「预测」这类通用动词，任务类型会被判成分类：
+    # 「用线性回归预测糖尿病」就该是回归。只在这种「仅靠通用动词」的情况下按算法纠正，
+    # 句子里有明确任务词（如「用决策树做回归」）时仍按用户说的任务走，不替他改主意。
+    if algorithm and task_type in ('classification', 'regression'):
+        expected_task = {'T15': 'clustering', 'T16': 'clustering', 'T17': 'clustering',
+                         'T26': 'regression', 'T27': 'regression'}.get(algorithm, 'classification')
+        generic_only = set(task_hits.get(task_type, [])) <= {'预测', '预测类别', '识别'}
+        if expected_task != task_type and generic_only:
+            task_type = expected_task
     # 「交叉验证」只有分类才有意义，它是明确建模信号，优先于"画图"这类弱信号
     if task_type == 'unknown' and cv_hit:
         task_type = 'classification'
@@ -195,8 +211,8 @@ def parse(text: str) -> dict:
     # 「看看房价」「价格怎么样」只有名词没有动作，直接跑一条 4 步回归链并不稳妥：
     # 既没有预测/回归这类词、也没有任何分析方法时退回追问，让用户补一句想看什么
     if (task_type == 'regression' and algorithm not in ('T26', 'T27')
-            and not _hits(lowered, REGRESSION_VERBS)
-            and not _hits(lowered, INTENT_ACTION_HINTS)):
+            and not _hits(masked, REGRESSION_VERBS)
+            and not _hits(masked, INTENT_ACTION_HINTS)):
         task_type = 'unknown'
 
     chart = None

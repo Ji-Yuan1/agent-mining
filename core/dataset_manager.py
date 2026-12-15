@@ -156,18 +156,21 @@ def read_csv_any(source) -> pd.DataFrame:
     """
     last: Exception | None = None
     for encoding in ('utf-8-sig', 'utf-8', 'gb18030'):
-        try:
-            if isinstance(source, (bytes, bytearray)):
-                df = pd.read_csv(io.BytesIO(bytes(source)), sep=None, engine='python',
-                                 encoding=encoding)
-            else:
-                df = pd.read_csv(source, sep=None, engine='python', encoding=encoding)
-        except (UnicodeDecodeError, csv.Error, pd.errors.EmptyDataError,
-                pd.errors.ParserError) as exc:
-            last = exc
-            continue
-        df.columns = _clean_columns(df.columns)
-        return df
+        # sep=None 交给 pandas 猜分隔符；猜不出来（例如只有一列的文件）时退回逗号再读一次，
+        # 否则「只有一列」会被报成「编码与分隔符有问题」，误导用户去改编码
+        for sep in (None, ','):
+            try:
+                if isinstance(source, (bytes, bytearray)):
+                    df = pd.read_csv(io.BytesIO(bytes(source)), sep=sep, engine='python',
+                                     encoding=encoding)
+                else:
+                    df = pd.read_csv(source, sep=sep, engine='python', encoding=encoding)
+            except (UnicodeDecodeError, csv.Error, pd.errors.EmptyDataError,
+                    pd.errors.ParserError) as exc:
+                last = exc
+                continue
+            df.columns = _clean_columns(df.columns)
+            return df
     raise ValueError(f'CSV 解析失败，请检查文件编码与分隔符：{last}')
 
 
