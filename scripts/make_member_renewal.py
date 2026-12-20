@@ -14,7 +14,7 @@ import numpy as np
 
 SEED = 20261128
 ROWS = 300
-OUT = Path(__file__).resolve().parent.parent / '健身房会员续费.csv'
+OUT = Path(__file__).resolve().parent.parent / '演示数据集' / '健身房会员续费.csv'
 
 
 def main() -> None:

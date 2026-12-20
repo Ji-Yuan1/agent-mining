@@ -1,4 +1,4 @@
-"""数据集顾问的建议逻辑测试：只读内置数据集，不联网、不建库。"""
+"""数据集顾问的建议逻辑测试：确保内置数据集可用，不联网、不依赖已有注册表。"""
 import pandas as pd
 
 from core import advisor, dataset_manager
@@ -6,6 +6,7 @@ from core import advisor, dataset_manager
 
 def _meta(name_key: str) -> dict:
     """按名称关键字找到内置数据集的元信息。"""
+    dataset_manager.ensure_builtin()
     for meta in dataset_manager.list_datasets():
         if name_key in meta['name']:
             return meta

@@ -15,10 +15,8 @@ data/builtin_skip.json
 # 注册表会按 uploads 目录自动补登记，不会出现看不见的孤儿文件
 data/uploads/
 
-# 运行产物（可复现，不入库）
-outputs/runs/
-outputs/figs/
-outputs/gui_verify/
+# 运行产物（图表、运行记录、验证记录均可复现，不入库）
+outputs/
 
 # 编辑器与系统
 .vscode/

@@ -1,7 +1,7 @@
 """自然语言测试矩阵：按数据集 × 功能各给一句话，离线跑规则解析并记录实际结果。
 
 用途：答辩演示脚本 + 实验报告附录。只走本地规则（use_llm=False），不消耗大模型额度；
-大模型链路的验证见 scripts/verify_llm.py 与 outputs/大模型接入记录.md。
+大模型链路的验证见 scripts/verify_llm.py 与 README「自动化链路与可选大模型」。
 
 用法：python scripts/nl_test_matrix.py
 """
