@@ -7,17 +7,20 @@ from core.tool_registry import invoke, list_tools
 
 
 def housing_ctx() -> dict:
+    """取加州房价数据与目标列名，构造回归工具上下文。"""
     dataset_manager.ensure_builtin()
     df, meta = dataset_manager.get_dataset('california_housing')
     return {'data': df, 'target': meta['target_col']}
 
 
 def test_regression_tools_registered():
+    """T26~T29 四个回归工具都应注册。"""
     ids = {spec.tool_id for spec in list_tools()}
     assert {'T26', 'T27', 'T28', 'T29'} <= ids
 
 
 def test_regression_chain_metrics():
+    """划分→线性回归→回归指标应得到合理范围内的 RMSE 与 R²。"""
     ctx = housing_ctx()
     split = invoke('T05', ctx, {'test_size': 0.3, 'random_state': 42, 'stratify': False})
     assert split['status'] == 'success'
@@ -62,6 +65,7 @@ def test_llm_plan_gets_completed_with_metrics_and_figure(monkeypatch):
 
 
 def test_regression_plot_returns_figure():
+    """预测-真实对比图工具应生成 PNG 文件。"""
     ctx = housing_ctx()
     ctx.update(invoke('T05', ctx, {'random_state': 42, 'stratify': False})['state'])
     ctx.update(invoke('T27', ctx, {'n_estimators': 20})['state'])
@@ -71,6 +75,7 @@ def test_regression_plot_returns_figure():
 
 
 def test_sentence_maps_to_regression_plan():
+    """「研究加州的房价…」应识别为回归并规划随机森林回归四步链。"""
     parsed = intent_parser.parse('我想研究加州的房价，使用数据挖掘工具，给我结论')
     assert parsed['task_type'] == 'regression'
     assert [d['dataset_id'] for d in parsed['datasets']] == ['california_housing']
@@ -86,6 +91,7 @@ def test_random_forest_regression_beats_plain_forest_mapping():
 
 
 def test_agent_runs_housing_end_to_end():
+    """整句自然语言请求应自动选中房价数据，跑完回归并输出 RMSE 与 R²。"""
     res = executor.run_task('预测加州房价，给出 RMSE 和 R²', save_record=False)
     assert res['status'] == 'success'
     assert res['dataset']['dataset_id'] == 'california_housing'

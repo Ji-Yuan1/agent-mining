@@ -5,6 +5,7 @@ from core import advisor, dataset_manager
 
 
 def _meta(name_key: str) -> dict:
+    """按名称关键字找到内置数据集的元信息。"""
     for meta in dataset_manager.list_datasets():
         if name_key in meta['name']:
             return meta
@@ -12,6 +13,7 @@ def _meta(name_key: str) -> dict:
 
 
 def test_classification_advice_mentions_flow_and_labels():
+    """分类数据：建议要给出完整流程、可做事项与带数据集名的示例句。"""
     advice = advisor.advise(_meta('iris'))
     assert advice['task'] == 'classification'
     assert '训练测试划分' in advice['flow'] and '混淆矩阵' in advice['flow']
@@ -20,6 +22,7 @@ def test_classification_advice_mentions_flow_and_labels():
 
 
 def test_regression_advice_refuses_classification():
+    """回归数据：不能建议分类，推荐流程步骤不能重复。"""
     advice = advisor.advise(_meta('california'))
     assert advice['task'] == 'regression'
     assert any('分类' in item for item in advice['cant_do'])
@@ -28,6 +31,7 @@ def test_regression_advice_refuses_classification():
 
 
 def test_text_and_missing_columns_lead_flow():
+    """有缺失值时，「缺失值填充」必须排在推荐流程第一步。"""
     for meta in dataset_manager.list_datasets():
         if meta.get('target_col') and meta['task_type'] == 'classification':
             advice = advisor.advise(meta)
@@ -36,6 +40,7 @@ def test_text_and_missing_columns_lead_flow():
 
 
 def test_name_that_is_dataset_id_is_not_used_in_sentences(monkeypatch):
+    """数据集名若是内部编号，示例句里不能把它当名字念出来。"""
     df = pd.DataFrame({'feature_1': [1, 2, 3, 4], 'feature_2': [2, 3, 4, 5],
                        'churn': [0, 0, 1, 1]})
     monkeypatch.setattr(advisor.dataset_manager, 'get_dataset', lambda _id: (df, None))
@@ -84,6 +89,7 @@ def test_any_classifier_fills_the_model_slot(monkeypatch):
 
 
 def test_capability_counts_come_from_tool_registry():
+    """建议里的「共 N 种」必须跟工具注册表的真实数量一致。"""
     from core.tool_registry import list_tools
 
     advice = advisor.advise(_meta('iris'))
@@ -99,6 +105,7 @@ def test_capability_counts_come_from_tool_registry():
 
 
 def test_clustering_advice_requires_standardization(monkeypatch):
+    """聚类数据：推荐流程必须包含标准化与轮廓系数，并说明不能做分类。"""
     df = pd.DataFrame({'年龄': [20, 30, 40, 50, 60], '月消费': [1, 2, 300, 4, 5],
                        '偏好品类': ['A', 'A', 'B', 'B', 'C']})
     monkeypatch.setattr(advisor.dataset_manager, 'get_dataset', lambda _id: (df, None))

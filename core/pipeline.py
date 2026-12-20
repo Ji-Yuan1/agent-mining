@@ -29,6 +29,7 @@ class Pipeline:
     """线性步骤栈：数据集 -> 预处理 -> 建模 -> 评估 -> 可视化。"""
 
     def __init__(self, dataset_id: str, steps: list[dict] | None = None, note: str = ''):
+        """保存数据集编号、步骤列表与备注；每个步骤形如 {'tool_id', 'params'}。"""
         self.dataset_id = dataset_id
         self.steps = steps or []
         self.note = note
@@ -143,6 +144,7 @@ class Pipeline:
         if column_problems:
             return {'status': 'error', 'message': '；'.join(column_problems),
                     'trace': [], 'metrics': {}, 'figures': []}
+        # 步骤间共享上下文：data/target 由数据集初始化，后续步骤把 train/test、pred/labels 等写进来
         ctx = {'data': df, 'target': meta['target_col']}
         trace: list[dict] = []
         figures: list[str] = []
@@ -177,6 +179,7 @@ class Pipeline:
             metrics.update(out['metrics'])
             if out['figure']:
                 figures.append(out['figure'])
+            # 预处理会产出新的 data 并替换上下文；聚类把带簇标签的数据写回 data；其余状态统一合并
             if spec.category == 'preprocess' and out['data'] is not None:
                 ctx['data'] = out['data']
             elif spec.category == 'cluster':

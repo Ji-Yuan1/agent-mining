@@ -21,6 +21,7 @@ RECORD = ROOT / 'outputs' / '验证用例记录.md'
 
 
 def ensure_sample() -> dict:
+    """确保「客户流失样例」已入库：优先复用仓库里的 CSV，缺失时才生成。"""
     for item in dataset_manager.list_datasets():
         if item['name'] == '客户流失样例':
             return item
@@ -41,12 +42,14 @@ def ensure_sample() -> dict:
 
 
 def brief(metrics: dict) -> str:
+    """把指标字典压成「accuracy=…；f1=…」这样的一行摘要。"""
     keys = ['accuracy', 'precision', 'recall', 'f1', 'n_clusters', 'silhouette', 'components']
     parts = [f'{k}={metrics[k]}' for k in keys if k in metrics]
     return '；'.join(parts) if parts else '无指标'
 
 
 def main() -> None:
+    """依次执行八条验证用例，打印结果并写入验证记录。"""
     dataset_manager.ensure_builtin()
     sample = ensure_sample()
     rows: list[dict] = []

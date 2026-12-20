@@ -11,6 +11,7 @@ from core.tool_registry import invoke, list_tools
 
 
 def main() -> None:
+    """依次调用划分、标准化、贝叶斯与指标工具，并演示一次非法参数报错。"""
     dataset_manager.ensure_builtin()
     df, meta = dataset_manager.get_dataset('iris')
     ctx = {'data': df, 'target': meta['target_col']}

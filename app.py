@@ -649,6 +649,7 @@ if mode == '手动流程':
     with st.expander('数据诊断：这份数据该怎么编流程（本地规则分析，不联网）', expanded=True,
                      icon=':material/insights:'):
         render_advice(manual_advice, 'manual', compact=True)
+    # 左栏挑工具、填参数、管流程文件；右栏看步骤链、执行并展示结果
     left, right = st.columns([1, 1.2])
     with left:
         st.subheader('选择工具')
@@ -846,6 +847,7 @@ if mode == '手动流程':
             render_compare(result_cmp)
 
 else:
+    # 自然语言模式：一句话交给执行器完成「解析意图 → 找数据集 → 选工具 → 执行 → 解释」
     st.subheader('用一句话描述任务（新手推荐）')
     st.caption('不用挑工具：直接说你想做什么，智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释结果」。'
                '选一句示例直接执行，也可以换成自己的说法。')
@@ -902,6 +904,7 @@ else:
         stage_detail = st.empty()
 
         def on_progress(stage: str, ratio: float, detail: str = '') -> None:
+            """进度回调：把当前阶段、进度比例和细节同步到界面进度条。"""
             ratio = min(max(float(ratio), 0.0), 1.0)
             progress_bar.progress(ratio, text=f'{stage}（{ratio:.0%}）')
             stage_detail.caption(detail)

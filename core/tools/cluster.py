@@ -10,12 +10,14 @@ from .common import feature_columns
 
 
 def _cluster_frame(ctx: dict, labels, label_col: str = 'cluster') -> pd.DataFrame:
+    """把簇标签追加为新列，返回带标签的数据副本。"""
     df = ctx['data'].copy()
     df[label_col] = labels
     return df
 
 
 def _matrix(ctx: dict):
+    """取出参与聚类的数值特征矩阵，排除目标列与旧簇标签列。"""
     df = ctx['data']
     target = ctx.get('target')
     label = ctx.get('label_col')
@@ -29,6 +31,7 @@ def _matrix(ctx: dict):
                        Param('random_state', 'int', 42, '随机种子')],
                outputs=['labels'], task_types=['clustering'], priority='P0'))
 def kmeans(ctx: dict, n_clusters: int = 3, init: str = 'k-means++', random_state: int = 42) -> dict:
+    """T15 K 均值：反复把样本分到最近的簇中心；n_init=10 取多次初始化中最紧凑的一次。"""
     matrix, cols = _matrix(ctx)
     model = KMeans(n_clusters=n_clusters, init=init, random_state=random_state, n_init=10)
     labels = model.fit_predict(matrix)
@@ -47,6 +50,7 @@ def kmeans(ctx: dict, n_clusters: int = 3, init: str = 'k-means++', random_state
                        Param('min_samples', 'int', 5, '核心点最小样本数', min=2, max=100)],
                outputs=['labels'], task_types=['clustering'], priority='P1'))
 def dbscan(ctx: dict, eps: float = 0.5, min_samples: int = 5) -> dict:
+    """T16 密度聚类：按 eps 邻域内的样本数判断核心点，标签 -1 表示噪声点。"""
     matrix, _ = _matrix(ctx)
     labels = DBSCAN(eps=eps, min_samples=min_samples).fit_predict(matrix)
     df = _cluster_frame(ctx, labels)
@@ -67,6 +71,7 @@ def dbscan(ctx: dict, eps: float = 0.5, min_samples: int = 5) -> dict:
                        Param('linkage', 'choice', 'ward', '链接方式', ['ward', 'complete', 'average'])],
                outputs=['labels'], task_types=['clustering'], priority='P1'))
 def agglomerative(ctx: dict, n_clusters: int = 3, linkage: str = 'ward') -> dict:
+    """T17 层次聚类：自底向上合并最相似的簇，直到剩下 n_clusters 个簇。"""
     matrix, _ = _matrix(ctx)
     model = AgglomerativeClustering(n_clusters=n_clusters, linkage=linkage)
     labels = model.fit_predict(matrix)
@@ -83,6 +88,7 @@ def agglomerative(ctx: dict, n_clusters: int = 3, linkage: str = 'ward') -> dict
                params=[Param('metric', 'choice', 'euclidean', '距离度量', ['euclidean', 'manhattan'])],
                outputs=['metrics'], task_types=['clustering'], priority='P0'))
 def silhouette(ctx: dict, metric: str = 'euclidean') -> dict:
+    """T18 轮廓系数：衡量簇内紧密度与簇间分离度，取值 -1~1，越接近 1 越好。"""
     labels = ctx.get('labels')
     if labels is None:
         raise KeyError('labels')

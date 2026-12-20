@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS datasets (
 
 
 def _connect() -> sqlite3.Connection:
+    """打开 SQLite 连接，并让查询结果支持按列名访问。"""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -68,6 +69,7 @@ SKIP_FILE = DATA_DIR / 'builtin_skip.json'
 
 
 def _skip_keys() -> set[str]:
+    """读取加载失败、需要跳过的内置数据集编号集合。"""
     if not SKIP_FILE.exists():
         return set()
     try:
@@ -77,12 +79,14 @@ def _skip_keys() -> set[str]:
 
 
 def _mark_skip(key: str) -> None:
+    """记录一个加载失败的内置数据集，避免每次启动都重复尝试。"""
     keys = _skip_keys()
     keys.add(key)
     SKIP_FILE.write_text(json.dumps(sorted(keys), ensure_ascii=False), encoding='utf-8')
 
 
 def _slug(text: str) -> str:
+    """把文件名转成只含字母、数字、下划线与中文的安全文件名片段。"""
     clean = re.sub(r'[^0-9A-Za-z\u4e00-\u9fa5]+', '_', text).strip('_')
     return clean or 'dataset'
 
@@ -183,6 +187,7 @@ def _sidecar(dataset_id: str) -> Path:
 
 
 def _read_sidecar(dataset_id: str) -> dict:
+    """读取上传数据的元信息旁文件；文件不存在或损坏时返回空字典。"""
     path = _sidecar(dataset_id)
     if not path.exists():
         return {}
@@ -194,6 +199,7 @@ def _read_sidecar(dataset_id: str) -> dict:
 
 
 def _write_sidecar(record: dict) -> None:
+    """把名称、目标列等元信息写入旁文件，写失败不影响主流程。"""
     payload = {key: record.get(key) for key in ('dataset_id', 'name', 'target_col',
                                                 'task_type', 'created_at')}
     try:
@@ -203,6 +209,7 @@ def _write_sidecar(record: dict) -> None:
         pass
 
 
+# 进程内只自动补登记一次；测试或显式 force=True 可重新扫描
 _SYNCED = False
 
 
@@ -278,6 +285,7 @@ def init_db() -> None:
 
 
 def _insert(conn, record: dict) -> None:
+    """按主键 INSERT OR REPLACE 写入一条数据集记录。"""
     columns = ('dataset_id,name,source,task_type,n_samples,n_features,'
                'target_col,file_path,checksum,created_at')
     placeholders = ','.join(f':{name}' for name in columns.split(','))

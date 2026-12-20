@@ -40,6 +40,7 @@ ARGS: list[tuple] = []  # 记录绘图函数收到的真实数据
 
 
 def add(tool: str, item: str, ok: bool, detail: str = '') -> None:
+    """追加一条审计结果并立即打印 PASS/FAIL。"""
     ROWS.append({'tool': tool, 'item': item, 'ok': bool(ok), 'detail': detail})
     print(f'{"PASS" if ok else "FAIL"}  {tool:4s} {item}  {detail}')
 
@@ -59,18 +60,22 @@ _hist, _scatter, _imshow, _boxplot = (maxes.Axes.hist, maxes.Axes.scatter,
 
 
 def _hist_spy(self, x, *args, **kwargs):
+    """拦截 Axes.hist，记下工具实际传入的直方图数据与分箱数。"""
     ARGS.append(('hist', np.asarray(x, dtype=float), kwargs.get('bins'))); return _hist(self, x, *args, **kwargs)
 
 
 def _scatter_spy(self, x, y, *args, **kwargs):
+    """拦截 Axes.scatter，记下工具实际传入的横纵坐标。"""
     ARGS.append(('scatter', np.asarray(x, dtype=float), np.asarray(y, dtype=float))); return _scatter(self, x, y, *args, **kwargs)
 
 
 def _imshow_spy(self, x, *args, **kwargs):
+    """拦截 Axes.imshow，记下工具实际传入的图像矩阵。"""
     ARGS.append(('imshow', np.asarray(x, dtype=float))); return _imshow(self, x, *args, **kwargs)
 
 
 def _box_spy(self, x, *args, **kwargs):
+    """拦截 Axes.boxplot，记下工具实际传入的各组箱线数据。"""
     ARGS.append(('boxplot', [np.asarray(v, dtype=float) for v in x])); return _boxplot(self, x, *args, **kwargs)
 
 
@@ -104,17 +109,20 @@ def step(ctx: dict, tool_id: str, params: dict | None = None) -> dict:
 
 
 def iris() -> pd.DataFrame:
+    """取一份鸢尾花数据副本，供各项审计复用。"""
     df, _ = dataset_manager.get_dataset('iris')
     return df.copy()
 
 
 def close(a, b, tol: float = 1e-6) -> bool:
+    """判断两个数组或数值在容差内是否相等（默认 1e-6）。"""
     return bool(np.allclose(np.asarray(a, dtype=float), np.asarray(b, dtype=float),
                             rtol=tol, atol=tol))
 
 
 # ---------------- T01 缺失值填充 ----------------
 def t01() -> None:
+    """核对 T01：均值、中位数、常数、众数填充是否与 pandas 手算一致。"""
     base = iris()
     df = base.copy()
     df.loc[:9, 'sepal_length_cm'] = np.nan
@@ -156,6 +164,7 @@ def t01() -> None:
 
 # ---------------- T02/T03 标准化与归一化 ----------------
 def t02_t03() -> None:
+    """核对 T02/T03：标准化与归一化的统计量及与 sklearn 的一致性。"""
     df = iris()
     cols = [c for c in df.columns if c != 'target']
 
@@ -187,6 +196,7 @@ def t02_t03() -> None:
 
 # ---------------- T04 类别编码 ----------------
 def t04() -> None:
+    """核对 T04：标签编码、独热编码与目标列保护。"""
     df = iris()
     df['grade'] = ['甲', '乙', '丙'] * 50
 
@@ -217,6 +227,7 @@ def t04() -> None:
 
 # ---------------- T05 划分 ----------------
 def t05() -> None:
+    """核对 T05：同种子划分结果与 sklearn 一致，无目标列时报错。"""
     df = iris()
 
     def check_split():
@@ -240,6 +251,7 @@ def t05() -> None:
 
 # ---------------- T06 PCA ----------------
 def t06() -> None:
+    """核对 T06：PCA 得分与方差贡献率，以及维数越界校验。"""
     df = iris()
     cols = [c for c in df.columns if c != 'target']
 
@@ -263,6 +275,7 @@ def t06() -> None:
 
 # ---------------- T07-T12 六种分类器 ----------------
 def classifiers() -> None:
+    """核对 T07~T14：六种分类器的预测、指标、混淆矩阵与树深。"""
     df = iris()
     ctx: dict = {'data': df, 'target': 'target'}
     step(ctx, 'T05', {'test_size': 0.3, 'random_state': 42})
@@ -321,6 +334,7 @@ def classifiers() -> None:
 
 # ---------------- T15/T16/T17/T18 聚类 ----------------
 def clusters() -> None:
+    """核对 T15~T18：三种聚类标签与轮廓系数。"""
     df = iris()
     feats = [c for c in df.columns if c != 'target']
 
@@ -374,6 +388,7 @@ def clusters() -> None:
 
 # ---------------- T19-T24 六种可视化 ----------------
 def visuals() -> None:
+    """核对 T19~T24：六种图实际绘入的数据与矩阵。"""
     df = iris()
 
     def check_hist():
@@ -442,6 +457,7 @@ def visuals() -> None:
 
 # ---------------- T25 交叉验证 ----------------
 def cross_validation() -> None:
+    """核对 T25：各折均值、分层退化与样本不足的报错。"""
     df = iris()
     ctx: dict = {'data': df, 'target': 'target'}
     feats = [c for c in df.columns if c != 'target']
@@ -475,11 +491,13 @@ def cross_validation() -> None:
 
 
 def fig_info(text: str) -> str:
+    """原样返回文本，保留给审计输出格式使用。"""
     return text
 
 
 # ---------------- T26-T29 回归 ----------------
 def regression_tools() -> None:
+    """核对 T26~T29：回归预测、指标、对比图与文本目标拦截。"""
     df, _ = dataset_manager.get_dataset('diabetes')
     df = df.copy()
     ctx: dict = {'data': df, 'target': 'target'}
@@ -542,6 +560,7 @@ def regression_tools() -> None:
 
 # ---------------- T30 数据概览 ----------------
 def profile_tool() -> None:
+    """核对 T30：概览的行列统计与缺失计数。"""
     df, _ = dataset_manager.get_dataset('iris')
 
     def check_profile():
@@ -565,6 +584,7 @@ def profile_tool() -> None:
 
 # ---------------- 数据管理与智能体 ----------------
 def dataset_layer() -> None:
+    """核对数据管理层：CSV 入库闭环与任务类型推断。"""
     df = iris().head(30)
 
     def check_roundtrip():
@@ -588,6 +608,7 @@ def dataset_layer() -> None:
 
 
 def agent_layer() -> None:
+    """核对智能体层：任务书示例、聚类、可视化、澄清与回归。"""
     doc_q = '对鸢尾花数据集，用朴素贝叶斯进行分类，并给出分类结果的精确率和召回率'
 
     def check_doc_example():
@@ -642,6 +663,7 @@ def agent_layer() -> None:
 
 
 def main() -> None:
+    """运行全部审计项，把明细写入 outputs/tool_audit_result.json。"""
     print('=== 注册工具清单 ===')
     specs = list_tools()
     print(f'共 {len(specs)} 个：', '、'.join(f'{s.tool_id}{s.name}' for s in specs))

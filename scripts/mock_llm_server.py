@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
 def decide(sentence: str) -> dict:
+    """按句子关键词返回预置的解析结果，模拟大模型输出。"""
     if re.search(r'相关|关系|热力', sentence):
         return {'task_type': 'visualize', 'dataset_hint': '', 'algorithm': '',
                 'chart': 'heatmap', 'n_clusters': None, 'n_components': None,
@@ -64,7 +65,9 @@ def decide(sentence: str) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    """最小 HTTP 处理器：只实现 POST /v1/chat/completions，返回 OpenAI 兼容结构。"""
     def do_POST(self):  # noqa: N802
+        """读取请求里的用户句子，交给 decide() 生成响应 JSON。"""
         length = int(self.headers.get('Content-Length', 0))
         body = json.loads(self.rfile.read(length).decode('utf-8') or '{}')
         messages = body.get('messages') or []
@@ -90,10 +93,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def log_message(self, *args):  # 静默，避免刷屏
+        """覆盖父类日志输出，保持测试终端安静。"""
         return
 
 
 def main() -> None:
+    """解析 --port 参数并启动本地 HTTP 服务。"""
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8765)
     args = parser.parse_args()

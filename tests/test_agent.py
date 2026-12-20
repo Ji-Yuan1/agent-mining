@@ -9,10 +9,12 @@ from core.agent import executor
 
 @pytest.fixture(scope='module', autouse=True)
 def prepare():
+    """模块内测试共享：确保内置数据集已导入。"""
     dataset_manager.ensure_builtin()
 
 
 def test_u01_taskbook_example():
+    """任务书示例句：朴素贝叶斯分类应跑通并输出精确率与召回率。"""
     res = executor.run_task('对鸢尾花数据集，用朴素贝叶斯进行分类，并给出分类结果的精确率和召回率',
                             save_record=False)
     assert res['status'] == 'success'
@@ -24,6 +26,7 @@ def test_u01_taskbook_example():
 
 
 def test_u02_clustering_with_three_clusters():
+    """「分成 3 类」应选 K 均值并输出 3 簇与轮廓系数。"""
     res = executor.run_task('把鸢尾花分成 3 类，看看每一类长什么样', save_record=False)
     assert res['status'] == 'success'
     assert res['intent']['n_clusters'] == 3
@@ -32,6 +35,7 @@ def test_u02_clustering_with_three_clusters():
 
 
 def test_u05_digits_pca_cluster():
+    """「手写数字降成两维再聚类」应走 PCA 降维到 2 维。"""
     res = executor.run_task('手写数字降成两维再聚类，画出来', save_record=False)
     assert res['status'] == 'success'
     assert res['intent']['n_components'] == 2
@@ -39,6 +43,7 @@ def test_u05_digits_pca_cluster():
 
 
 def test_u07_unknown_dataset_asks_for_choice():
+    """数据集不在库中时返回候选并追问，不强行执行。"""
     res = executor.run_task('用泰坦尼克数据集做分类', save_record=False)
     assert res['status'] == 'need_clarification'
     assert res['candidates']
@@ -59,12 +64,14 @@ def test_relation_wording_falls_back_to_heatmap():
 
 
 def test_u08_vague_request_asks_back():
+    """既没指明任务也没有可识别动作时先追问。"""
     res = executor.run_task('帮我看下这个数据有没有异常', save_record=False)
     assert res['status'] == 'need_clarification'
     assert '任务类型' in res['question']
 
 
 def test_selection_is_deterministic():
+    """同一句话重复执行，数据集、步骤链与指标应完全一致。"""
     text = '乳腺癌数据用决策树分类，给出混淆矩阵'
     first = executor.run_task(text, save_record=False)
     second = executor.run_task(text, save_record=False)
@@ -75,6 +82,7 @@ def test_selection_is_deterministic():
 
 
 def test_forced_classification_on_housing_is_unsupported_with_advice():
+    """连续目标上强行分类应被拒绝，并建议改用聚类。"""
     res = executor.run_task('对加州房价数据做分类，给出准确率',
                             dataset_id='california_housing', save_record=False)
     assert res['status'] == 'unsupported'
@@ -207,6 +215,7 @@ def test_forced_dataset_skips_candidate_scoring(monkeypatch):
     from core.agent import selector
 
     def boom(intent):
+        """强制数据集时若仍去打分，就应让测试失败。"""
         raise AssertionError('强制数据集时不应调用打分')
 
     monkeypatch.setattr(selector, 'score_datasets', boom)

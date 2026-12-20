@@ -53,6 +53,7 @@ def build_frame() -> pd.DataFrame:
 
 
 def import_dataset(frame: pd.DataFrame) -> dict:
+    """把生成好的演示数据落盘并入库，已存在同名数据集则直接复用。"""
     dataset_manager.ensure_builtin()
     for item in dataset_manager.list_datasets():
         if item['name'] == NAME:
@@ -63,6 +64,7 @@ def import_dataset(frame: pd.DataFrame) -> dict:
 
 
 def main() -> None:
+    """生成数据、入库、跑完整步骤链并打印指标与图表。"""
     frame = build_frame()
     record = import_dataset(frame)
     dataset_id = record['dataset_id']

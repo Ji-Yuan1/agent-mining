@@ -80,6 +80,7 @@ CN_NUM = {'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5,
 
 
 def _to_int(text: str) -> int | None:
+    """把阿拉伯数字或中文数字（一~十）转成整数，失败返回 None。"""
     text = text.strip()
     if text.isdigit():
         return int(text)
@@ -87,6 +88,7 @@ def _to_int(text: str) -> int | None:
 
 
 def _hits(haystack: str, terms: list[str]) -> list[str]:
+    """返回 terms 中所有在 haystack 里出现过的词（忽略大小写）。"""
     found = []
     for term in terms:
         if term.lower() in haystack:

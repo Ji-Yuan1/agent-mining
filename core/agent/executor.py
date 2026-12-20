@@ -95,6 +95,7 @@ def _repair_steps(steps: list[dict]) -> tuple[list[dict], list[str]]:
         notes.append('模型前缺少训练测试划分，已自动补上 T05')
 
     def _drop_without_upstream(target: set[str], requires: set[str]) -> list[dict]:
+        """按顺序扫描，丢掉排在所需上游模型/聚类之前的评估或画图步骤。"""
         kept: list[dict] = []
         seen = False
         for step in steps:
@@ -220,6 +221,7 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
     progress 为可选回调 progress(阶段, 进度比例, 说明)，供界面显示执行到哪一步。
     """
     def report(stage: str, ratio: float, detail: str = '') -> None:
+        """把进度转发给界面；未传入回调时什么都不做。"""
         if progress:
             progress(stage, ratio, detail)
 
@@ -400,6 +402,7 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
 
 
 def _algo_name(trace: list[dict]) -> str:
+    """从执行轨迹里找出实际使用的模型名称，供结果解释使用。"""
     for item in trace:
         if item['category'] in ('classify', 'regression'):
             return item['name']

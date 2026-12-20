@@ -44,6 +44,7 @@ def _short_name(meta: dict) -> str:
 
 
 def _names(tool_ids: list[str]) -> str:
+    """把工具编号列表拼成「名称 → 名称」的流程字符串。"""
     labels = []
     for tool_id in tool_ids:
         try:

@@ -27,6 +27,7 @@ def score_datasets(intent: dict) -> list[dict]:
     hints = intent.get('datasets', [])
     scored = []
     for item in items:
+        # 打分规则：编号命中 +10、名称命中 +6、任务类型一致 +3、内置数据集 +0.5
         score = 0.0
         reasons = []
         for hint in hints:

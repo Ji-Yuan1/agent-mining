@@ -89,6 +89,7 @@ CASES = [
 
 
 def brief(metrics: dict) -> str:
+    """抽取关键指标压成一行，写进测试记录表。"""
     keys = ('accuracy', 'precision', 'recall', 'f1', 'n_clusters', 'silhouette', 'components',
             'filled', 'r2', 'rmse', 'cv_accuracy_mean', 'n_rows')
     parts = [f'{k}={metrics[k]}' for k in keys if k in metrics]
@@ -114,6 +115,7 @@ SEMANTIC_CHECKS = {
 
 
 def main() -> None:
+    """跑完全部用例（含语义断言），打印逐条结果并写入 Markdown 记录。"""
     dataset_manager.ensure_builtin()
     # 上传类数据集不随仓库入库（registry.db 被 .gitignore 排除），跑之前先按固定中文名登记
     ensure_all_demo_datasets()

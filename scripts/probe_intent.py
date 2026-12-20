@@ -23,6 +23,7 @@ CASES = [
 
 
 def main() -> None:
+    """逐句打印口语化表达被判定出的任务类型。"""
     for text in CASES:
         parsed = intent.parse(text)
         print(f"{parsed['task_type']:<14s}| {text}")

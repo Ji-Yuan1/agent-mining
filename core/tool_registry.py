@@ -9,6 +9,7 @@ import pandas as pd
 
 @dataclass
 class Param:
+    """工具参数声明：界面据此生成控件，调用前据此校验与转换。"""
     name: str
     type: str  # int / float / bool / str / choice / columns
     default: Any = None
@@ -22,6 +23,7 @@ class Param:
 
 @dataclass
 class ToolSpec:
+    """工具规格：编号、名称、类别、说明、参数列表与适用任务。"""
     tool_id: str
     name: str
     category: str
@@ -33,6 +35,7 @@ class ToolSpec:
     priority: str = 'P0'
 
 
+# 全局注册表：工具编号 -> (工具规格, 实现函数)
 REGISTRY: dict[str, tuple[ToolSpec, Callable]] = {}
 
 
@@ -45,6 +48,7 @@ def _ensure_loaded() -> None:
 def tool(spec: ToolSpec):
     """装饰器：把函数按 ToolSpec 注册进工具表，并保留原始签名。"""
     def wrapper(func: Callable):
+        """把工具登记进注册表后原样返回函数，调用方仍可直接调用。"""
         REGISTRY[spec.tool_id] = (spec, func)
         return func
 
@@ -102,6 +106,7 @@ def _to_bool(name: str, value: Any) -> bool:
 
 
 def _cast_value(param: Param, value: Any) -> Any:
+    """按 Param.type 转换参数值，并检查可选值与上下限。"""
     if value is None:
         return None
     if param.type == 'int':

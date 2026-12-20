@@ -29,6 +29,7 @@ FILES = [
 
 
 def main() -> None:
+    """逐份读取演示 CSV，打印规模、目标分布、量纲跨度与推断出的任务类型。"""
     for name, target in FILES:
         path = OUT_DIR / name
         df = pd.read_csv(path, encoding='utf-8-sig')

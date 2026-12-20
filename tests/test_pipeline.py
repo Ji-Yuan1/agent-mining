@@ -8,6 +8,7 @@ from core.pipeline import Pipeline
 
 
 def test_full_classification_flow():
+    """标准化→划分→贝叶斯→指标→混淆矩阵 应完整跑通并出图。"""
     dataset_manager.ensure_builtin()
     pipe = Pipeline('iris').add_step('T02').add_step('T05').add_step('T08').add_step('T13').add_step('T14')
     out = pipe.run(save_record=False)
@@ -18,6 +19,7 @@ def test_full_classification_flow():
 
 
 def test_invalid_order_blocked_before_run():
+    """模型前没有训练测试划分时，应在执行前拦下。"""
     pipe = Pipeline('iris').add_step('T08')
     out = pipe.run(save_record=False)
     assert out['status'] == 'error'
@@ -26,6 +28,7 @@ def test_invalid_order_blocked_before_run():
 
 
 def test_save_and_load_reproducible(tmp_path: Path):
+    """保存流程 JSON 再加载执行，指标应与原来完全一致。"""
     pipe = Pipeline('wine').add_step('T02').add_step('T05').add_step('T09').add_step('T13')
     path = tmp_path / 'flow.json'
     pipe.save(path)
@@ -38,6 +41,7 @@ def test_save_and_load_reproducible(tmp_path: Path):
 
 
 def test_cluster_flow_with_pca():
+    """降维→K 均值→轮廓系数→聚类图 的聚类链应跑通。"""
     dataset_manager.ensure_builtin()
     pipe = Pipeline('digits').add_step('T02').add_step('T06').add_step('T15').add_step('T18').add_step('T23')
     out = pipe.run(save_record=False)
@@ -71,6 +75,7 @@ def test_cluster_after_split_raises_warning():
 
 
 def test_cluster_only_flow_has_no_order_warning():
+    """聚类任务里标准化在聚类前是正确顺序，不应产生警告。"""
     dataset_manager.ensure_builtin()
     out = Pipeline('iris').add_step('T02').add_step('T15').add_step('T18').run(save_record=False)
     assert out['warnings'] == []

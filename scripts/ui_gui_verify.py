@@ -10,11 +10,13 @@ SEL = '[data-testid="stSelectbox"]'
 
 
 def ready() -> None:
+    """等待页面首个下拉控件出现，作为界面加载完成的信号。"""
     bu.wait_for_element(SEL, visible=True, timeout=25)
     time.sleep(0.6)
 
 
 def sel_items() -> list[dict]:
+    """读取页面上所有下拉框的标签、当前值和屏幕归一化坐标。"""
     js = ("(() => {const out=[];document.querySelectorAll('%s').forEach((b,i)=>{"
           "const l=b.querySelector('[data-testid=\"stWidgetLabel\"]');const inp=b.querySelector('input');"
           "const r=b.getBoundingClientRect();out.push({i,label:l?l.textContent.trim():'',value:inp?inp.value:'',"
@@ -24,6 +26,7 @@ def sel_items() -> list[dict]:
 
 
 def button_pos(text: str) -> dict | None:
+    """按按钮文字查找并滚动到视口中央，返回点击坐标；找不到返回 None。"""
     js = ("(() => {const b=[...document.querySelectorAll('button')].find(e=>e.textContent.trim()===%s);"
           "if(!b)return 'none';b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();"
           "return JSON.stringify({x:(r.left+r.width/2)/window.innerWidth*1000,"
@@ -33,6 +36,7 @@ def button_pos(text: str) -> dict | None:
 
 
 def click_button(text: str) -> str:
+    """点击指定文字的按钮并等待页面重跑，返回 ok 或错误说明。"""
     pos = button_pos(text)
     if not pos:
         return 'not found: ' + text
@@ -42,6 +46,7 @@ def click_button(text: str) -> str:
 
 
 def alerts() -> list[str]:
+    """收集页面上所有提示条（成功/信息/警告/错误）的文本。"""
     js = ("(() => JSON.stringify([...document.querySelectorAll('[data-testid=\"stAlert\"]')]"
           ".map(e=>e.textContent.trim())))()")
     return json.loads(bu.js(js))
@@ -60,6 +65,7 @@ def pos_of(label: str) -> dict | None:
 
 
 def pick_tool(prefix: str) -> str:
+    """在「工具」下拉里选中以 prefix 开头的工具，返回实际选中的文字。"""
     item = pos_of('工具')
     if not item:
         return 'tool selectbox missing'
@@ -111,12 +117,14 @@ def pick_option(label: str, value: str) -> str:
 
 
 def set_number(value) -> str:
+    """在数字输入框里填入新值并回车提交，返回输入框当前显示值。"""
     bu.type(bu.css('[data-testid="stNumberInput"] input', match='first'), str(value), submit=True)
     time.sleep(1.6)
     return bu.js("(() => document.querySelector('[data-testid=\"stNumberInput\"] input').value)()")
 
 
 def add_step() -> list[str]:
+    """点击「加入步骤」并返回页面提示文本。"""
     click_button('加入步骤')
     return alerts()
 

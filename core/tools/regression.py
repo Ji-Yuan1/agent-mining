@@ -53,6 +53,7 @@ def _fit_predict(ctx: dict, model, name: str) -> dict:
                params=[Param('fit_intercept', 'bool', True, '是否拟合截距')],
                outputs=['prediction'], task_types=['regression'], priority='P0'))
 def linear_regression(ctx: dict, fit_intercept: bool = True) -> dict:
+    """T26 线性回归：用最小二乘法拟合特征与连续目标的线性关系。"""
     return _fit_predict(ctx, LinearRegression(fit_intercept=fit_intercept), '线性回归')
 
 
@@ -61,6 +62,7 @@ def linear_regression(ctx: dict, fit_intercept: bool = True) -> dict:
                        Param('max_depth', 'int', 10, '单树最大深度', min=2, max=30)],
                outputs=['prediction'], task_types=['regression'], priority='P1'))
 def random_forest_regressor(ctx: dict, n_estimators: int = 100, max_depth: int = 10) -> dict:
+    """T27 随机森林回归：多棵回归树的预测取平均，可拟合非线性关系。"""
     model = RandomForestRegressor(n_estimators=n_estimators, max_depth=max_depth,
                                   random_state=42, n_jobs=-1)
     return _fit_predict(ctx, model, '随机森林回归')
@@ -69,6 +71,7 @@ def random_forest_regressor(ctx: dict, n_estimators: int = 100, max_depth: int =
 @tool(ToolSpec('T28', '回归指标', 'evaluate', '计算 MAE、RMSE 与决定系数 R²',
                outputs=['metrics'], task_types=['regression'], priority='P0'))
 def regression_metrics(ctx: dict) -> dict:
+    """T28 回归指标：计算 MAE、MSE、RMSE 与决定系数 R²。"""
     pred = ctx.get('pred')
     y_true = ctx.get('y_true')
     if pred is None or y_true is None:
@@ -91,6 +94,7 @@ def regression_metrics(ctx: dict) -> dict:
 @tool(ToolSpec('T29', '预测真实对比图', 'visualize', '画出预测值与真实值散点，越贴近对角线预测越准',
                outputs=['figure'], task_types=['regression'], priority='P1'))
 def prediction_scatter(ctx: dict) -> dict:
+    """T29 预测真实对比图：散点越贴近对角虚线，说明预测越准。"""
     pred = ctx.get('pred')
     y_true = ctx.get('y_true')
     if pred is None or y_true is None:

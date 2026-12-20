@@ -8,10 +8,12 @@ from core import dataset_manager
 
 @pytest.fixture(scope='module', autouse=True)
 def prepare():
+    """模块内测试共享：确保内置数据集已导入。"""
     dataset_manager.ensure_builtin()
 
 
 def test_builtin_iris_shape():
+    """内置鸢尾花：150 行 × 4 特征 + 目标列，任务类型为分类。"""
     df, meta = dataset_manager.get_dataset('iris')
     assert df.shape == (150, 5)
     assert meta['task_type'] == 'classification'
@@ -20,11 +22,13 @@ def test_builtin_iris_shape():
 
 
 def test_builtin_registered():
+    """启动后至少登记了五个常用内置数据集。"""
     ids = {item['dataset_id'] for item in dataset_manager.list_datasets()}
     assert {'iris', 'wine', 'digits', 'breast_cancer', 'diabetes'} <= ids
 
 
 def test_persistence_across_reconnect():
+    """重复初始化数据库后，已有记录的校验值不变。"""
     first = dataset_manager.find_dataset('wine')
     dataset_manager.init_db()
     second = dataset_manager.find_dataset('wine')
@@ -32,6 +36,7 @@ def test_persistence_across_reconnect():
 
 
 def test_csv_roundtrip_and_delete():
+    """上传 CSV 后能取回，删除后再查询会报不存在。"""
     payload = 'a,b,target\n1,2,0\n3,4,1\n5,6,0\n'.encode('utf-8')
     record = dataset_manager.save_dataset(payload, 'roundtrip.csv', '临时回环集', 'target')
     df, meta = dataset_manager.get_dataset(record['dataset_id'])
@@ -43,6 +48,7 @@ def test_csv_roundtrip_and_delete():
 
 
 def test_duplicate_upload_rejected():
+    """相同内容的 CSV 第二次上传会被拒绝。"""
     payload = 'x,y\n1,2\n3,4\n5,6\n'.encode('utf-8')
     record = dataset_manager.save_dataset(payload, 'dup_a.csv', '重复集A', 'y')
     with pytest.raises(ValueError):
@@ -51,6 +57,7 @@ def test_duplicate_upload_rejected():
 
 
 def test_unparseable_csv_returns_readable_valueerror():
+    """空文件、二进制等无法解析的 CSV 应抛 ValueError 而不是底层异常。"""
     cases = [b'', b'\n\n', bytes(range(256)), b'a,b\n', b'a\n1\n2\n']
     for payload in cases:
         with pytest.raises(ValueError):
@@ -67,12 +74,14 @@ def test_builtin_csv_used_without_download():
 
 
 def test_failed_save_leaves_no_temp_file():
+    """入库失败后不能残留临时文件。"""
     with pytest.raises(ValueError):
         dataset_manager.save_dataset(b'', 'empty.csv')
     assert list(dataset_manager.DATA_DIR.glob('_tmp_*')) == []
 
 
 def test_rename_keeps_id_and_file():
+    """改名只改显示名称，编号、文件与校验值保持不变。"""
     payload = 'p,q,target\n1,2,0\n3,4,1\n5,6,0\n7,8,1\n'.encode('utf-8')
     record = dataset_manager.save_dataset(payload, 'rename_src.csv', '原名', 'target')
     updated = dataset_manager.rename_dataset(record['dataset_id'], '新名字')

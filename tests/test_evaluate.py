@@ -8,12 +8,14 @@ from core.tool_registry import invoke, list_tools
 
 
 def iris_ctx() -> dict:
+    """取鸢尾花数据与目标列名，构造工具调用的上下文。"""
     dataset_manager.ensure_builtin()
     df, meta = dataset_manager.get_dataset('iris')
     return {'data': df, 'target': meta['target_col']}
 
 
 def test_cross_validation_registered_as_evaluate():
+    """T25 应注册在 evaluate 类别下且只适用于分类。"""
     specs = {spec.tool_id: spec for spec in list_tools()}
     assert 'T25' in specs
     assert specs['T25'].category == 'evaluate'
@@ -21,6 +23,7 @@ def test_cross_validation_registered_as_evaluate():
 
 
 def test_cross_validation_reports_folds_and_spread():
+    """3 折交叉验证应输出 3 行结果、均值/标准差与每折图。"""
     out = invoke('T25', iris_ctx(), {'algo': 'T10', 'folds': 3, 'random_state': 42})
     assert out['status'] == 'success', out['message']
     metrics = out['metrics']
@@ -34,6 +37,7 @@ def test_cross_validation_reports_folds_and_spread():
 
 
 def test_cross_validation_rejects_unknown_algorithm():
+    """未知算法编号应在参数校验阶段被拒绝。"""
     out = invoke('T25', iris_ctx(), {'algo': 'T99'})
     assert out['status'] == 'error'
     assert '参数不合法' in out['message']
@@ -50,6 +54,7 @@ def test_cross_validation_rejects_continuous_target():
 
 
 def test_cross_validation_needs_enough_samples():
+    """样本不够分 5 折时应给出中文错误。"""
     df = pd.DataFrame({'a': [1, 2, 3, 4], 'target': [0, 1, 0, 1]})
     out = invoke('T25', {'data': df, 'target': 'target'}, {'folds': 5})
     assert out['status'] == 'error'
@@ -72,6 +77,8 @@ def test_sentence_with_cross_validation_builds_single_step():
     assert plan['steps'][0]['params']['folds'] == 5
     assert plan['supported'] is True
 
+
+def test_stratified_folds_fall_back_when_class_too_small():
     """某类只有 2 条而折数取 5 时，分层不可行，应自动退回普通分折并说明。"""
     df = pd.DataFrame({
         'a': list(range(10)),

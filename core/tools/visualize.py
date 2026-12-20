@@ -9,6 +9,7 @@ from .common import figure_axes, numeric_columns, save_figure
 
 
 def _column(df: pd.DataFrame, name: str, numeric_only: bool = True) -> str:
+    """列名合法就用它，否则退回第一个可用的数值列（或任意列）。"""
     if name and name in df.columns:
         return name
     cols = numeric_columns(df) if numeric_only else list(df.columns)
@@ -22,6 +23,7 @@ def _column(df: pd.DataFrame, name: str, numeric_only: bool = True) -> str:
                        Param('bins', 'int', 20, '分箱数', min=5, max=100)],
                outputs=['figure'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def histogram(ctx: dict, column: str = '', bins: int = 20) -> dict:
+    """T19 直方图：按 bins 分箱统计单个数值列的出现频数。"""
     df = ctx['data']
     col = _column(df, column)
     fig, ax = figure_axes((6.2, 3.8))
@@ -39,6 +41,7 @@ def histogram(ctx: dict, column: str = '', bins: int = 20) -> dict:
                        Param('group_by', 'str', '', '分组列，留空表示不分组')],
                outputs=['figure'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def boxplot(ctx: dict, column: str = '', group_by: str = '') -> dict:
+    """T20 箱线图：展示数值列的中位数、四分位与异常值，可按类别分组。"""
     df = ctx['data']
     col = _column(df, column)
     fig, ax = figure_axes((6.2, 3.8))
@@ -63,6 +66,7 @@ def boxplot(ctx: dict, column: str = '', group_by: str = '') -> dict:
                        Param('hue', 'str', '', '着色列，留空不着色')],
                outputs=['figure'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def scatter(ctx: dict, x: str = '', y: str = '', hue: str = '') -> dict:
+    """T21 散点图：观察两个数值列的关系，可按类别着色。"""
     df = ctx['data']
     cols = numeric_columns(df)
     # 列名写错时给出可用列，而不是抛 KeyError 让用户猜
@@ -93,6 +97,7 @@ def scatter(ctx: dict, x: str = '', y: str = '', hue: str = '') -> dict:
                params=[Param('method', 'choice', 'pearson', '相关系数方法', ['pearson', 'spearman'])],
                outputs=['figure'], task_types=['classification', 'clustering', 'regression'], priority='P1'))
 def heatmap(ctx: dict, method: str = 'pearson') -> dict:
+    """T22 相关性热力图：计算数值特征两两之间的相关系数并画成矩阵图。"""
     df = ctx['data']
     cols = numeric_columns(df)
     if len(cols) < 2:
@@ -115,6 +120,7 @@ def heatmap(ctx: dict, method: str = 'pearson') -> dict:
                        Param('label_col', 'str', 'cluster', '分组标签列名')],
                outputs=['figure'], task_types=['clustering'], priority='P1'))
 def cluster_plot(ctx: dict, x: str = '', y: str = '', label_col: str = 'cluster') -> dict:
+    """T23 聚类结果图：按簇标签给样本着色，画出二维分布。"""
     df = ctx.get('data', ctx['data'])
     label_col = label_col or ctx.get('label_col', 'cluster')
     if label_col not in df.columns:
@@ -142,6 +148,7 @@ def cluster_plot(ctx: dict, x: str = '', y: str = '', label_col: str = 'cluster'
                params=[Param('normalize', 'bool', False, '是否按真实类别归一化')],
                outputs=['figure'], task_types=['classification'], priority='P1'))
 def confusion_plot(ctx: dict, normalize: bool = False) -> dict:
+    """T24 混淆矩阵图：把分类预测的混淆矩阵画成带数字标注的热力图。"""
     from sklearn.metrics import confusion_matrix
     pred = ctx.get('pred')
     y_true = ctx.get('y_true')

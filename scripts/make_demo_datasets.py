@@ -19,6 +19,7 @@ OUT_DIR = Path(__file__).resolve().parent.parent / '演示数据集'
 
 
 def write(name: str, header: list[str], rows: list[list]) -> None:
+    """把表头与数据行写成 UTF-8-BOM 的 CSV，并打印行列规模。"""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUT_DIR / name
     with path.open('w', encoding='utf-8-sig', newline='') as f:
@@ -29,6 +30,7 @@ def write(name: str, header: list[str], rows: list[list]) -> None:
 
 
 def store_sales() -> None:
+    """门店销售流水：销售额由客流、客单价、天气与促销共同决定（回归）。"""
     rng = np.random.default_rng(20261201)
     n = 300
     month = rng.integers(1, 13, n)
@@ -50,6 +52,7 @@ def store_sales() -> None:
 
 
 def student_pass() -> None:
+    """学生成绩是否通过：含文本列与缺失值的二分类数据。"""
     rng = np.random.default_rng(20261202)
     n = 240
     gender = rng.choice(['男', '女'], n, p=[0.58, 0.42])
@@ -77,6 +80,7 @@ def student_pass() -> None:
 
 
 def order_return() -> None:
+    """电商订单退货：约一成退货的不平衡二分类数据。"""
     rng = np.random.default_rng(20261203)
     n = 400
     amount = np.round(rng.lognormal(4.7, 0.55, n).clip(19, 5000), 1)
@@ -99,6 +103,7 @@ def order_return() -> None:
 
 
 def user_cluster() -> None:
+    """用户行为分群：无目标列的三簇聚类数据。"""
     rng = np.random.default_rng(20261204)
     n = 300
     group = rng.choice([0, 1, 2], n, p=[0.3, 0.4, 0.3])

@@ -49,6 +49,7 @@ def _fit_predict(ctx: dict, model, name: str) -> dict:
                        Param('metric', 'choice', 'minkowski', '距离度量', ['minkowski', 'euclidean', 'manhattan'])],
                outputs=['prediction'], task_types=['classification'], priority='P0'))
 def knn(ctx: dict, n_neighbors: int = 5, metric: str = 'minkowski') -> dict:
+    """T07 K 近邻：取最近的 n_neighbors 个训练样本投票决定类别。"""
     return _fit_predict(ctx, KNeighborsClassifier(n_neighbors=n_neighbors, metric=metric), 'K 近邻')
 
 
@@ -56,6 +57,7 @@ def knn(ctx: dict, n_neighbors: int = 5, metric: str = 'minkowski') -> dict:
                params=[Param('var_smoothing', 'float', 1e-9, '方差平滑系数', min=0.0, max=1.0)],
                outputs=['prediction'], task_types=['classification'], priority='P0'))
 def naive_bayes(ctx: dict, var_smoothing: float = 1e-9) -> dict:
+    """T08 朴素贝叶斯：假设各特征服从高斯分布，按后验概率分类。"""
     return _fit_predict(ctx, GaussianNB(var_smoothing=var_smoothing), '朴素贝叶斯')
 
 
@@ -64,6 +66,7 @@ def naive_bayes(ctx: dict, var_smoothing: float = 1e-9) -> dict:
                        Param('criterion', 'choice', 'gini', '划分准则', ['gini', 'entropy'])],
                outputs=['prediction'], task_types=['classification'], priority='P0'))
 def decision_tree(ctx: dict, max_depth: int = 5, criterion: str = 'gini') -> dict:
+    """T09 决策树：按基尼系数或信息熵选择划分特征，并记录实际树深。"""
     model = DecisionTreeClassifier(max_depth=max_depth, criterion=criterion, random_state=42)
     out = _fit_predict(ctx, model, '决策树')
     out['metrics']['tree_depth'] = int(model.get_depth())
@@ -75,6 +78,7 @@ def decision_tree(ctx: dict, max_depth: int = 5, criterion: str = 'gini') -> dic
                        Param('max_depth', 'int', 8, '单树最大深度', min=2, max=30)],
                outputs=['prediction'], task_types=['classification'], priority='P1'))
 def random_forest(ctx: dict, n_estimators: int = 100, max_depth: int = 8) -> dict:
+    """T10 随机森林：多棵决策树投票，比单棵树更稳定。"""
     model = RandomForestClassifier(n_estimators=n_estimators, max_depth=max_depth, random_state=42)
     return _fit_predict(ctx, model, '随机森林')
 
@@ -84,6 +88,7 @@ def random_forest(ctx: dict, n_estimators: int = 100, max_depth: int = 8) -> dic
                        Param('kernel', 'choice', 'rbf', '核函数', ['rbf', 'linear', 'poly'])],
                outputs=['prediction'], task_types=['classification'], priority='P1'))
 def svm(ctx: dict, C: float = 1.0, kernel: str = 'rbf') -> dict:
+    """T11 支持向量机：寻找最大间隔分类面，rbf 核可拟合非线性边界。"""
     return _fit_predict(ctx, SVC(C=C, kernel=kernel, random_state=42), '支持向量机')
 
 
@@ -92,6 +97,7 @@ def svm(ctx: dict, C: float = 1.0, kernel: str = 'rbf') -> dict:
                        Param('max_iter', 'int', 300, '最大迭代次数', min=50, max=2000)],
                outputs=['prediction'], task_types=['classification'], priority='P1'))
 def logistic(ctx: dict, C: float = 1.0, max_iter: int = 300) -> dict:
+    """T12 逻辑回归：线性加权后经 S 形函数输出类别概率。"""
     model = LogisticRegression(C=C, max_iter=max_iter)
     return _fit_predict(ctx, model, '逻辑回归')
 
@@ -100,6 +106,7 @@ def logistic(ctx: dict, C: float = 1.0, max_iter: int = 300) -> dict:
                params=[Param('average', 'choice', 'macro', '多分类平均方式', ['macro', 'weighted', 'micro'])],
                outputs=['metrics'], task_types=['classification'], priority='P0'))
 def classification_metrics(ctx: dict, average: str = 'macro') -> dict:
+    """T13 分类指标：计算准确率、精确率、召回率、F1 与多数类基线。"""
     pred = ctx.get('pred')
     y_true = ctx.get('y_true')
     target = ctx.get('target')
@@ -138,6 +145,7 @@ def classification_metrics(ctx: dict, average: str = 'macro') -> dict:
                params=[Param('normalize', 'bool', False, '是否按真实类别归一化')],
                outputs=['matrix', 'figure'], task_types=['classification'], priority='P0'))
 def confusion(ctx: dict, normalize: bool = False) -> dict:
+    """T14 混淆矩阵：统计真实类别与预测类别的对应次数并画成热力图。"""
     pred = ctx.get('pred')
     y_true = ctx.get('y_true')
     if pred is None or y_true is None:

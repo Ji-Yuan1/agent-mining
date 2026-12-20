@@ -9,6 +9,7 @@ APP = Path(__file__).resolve().parent.parent / 'app.py'
 
 
 def test_app_renders_without_exception():
+    """页面首次加载不抛异常，并显示标题。"""
     at = AppTest.from_file(str(APP), default_timeout=120)
     at.run()
     assert not at.exception

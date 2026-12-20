@@ -35,12 +35,14 @@ def _ensure_demo_dataset() -> str:
 
 
 def serve() -> HTTPServer:
+    """在后台线程启动 mock 服务，返回 server 以便结束时关闭。"""
     server = HTTPServer(('127.0.0.1', PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
 
 def main() -> None:
+    """启动 mock 服务，依次验证 HTTP 解析、完整执行与断配置回退。"""
     server = serve()
     port = server.server_address[1]
     os.environ['LLM_API_KEY'] = 'mock-key'

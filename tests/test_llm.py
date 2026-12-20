@@ -15,6 +15,7 @@ from core.agent import executor, intent, llm  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
+    """每个用例前清掉大模型环境变量，测试不受本机配置影响。"""
     monkeypatch.delenv('LLM_API_KEY', raising=False)
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
     monkeypatch.delenv('LLM_BASE_URL', raising=False)
@@ -23,11 +24,13 @@ def clean_env(monkeypatch):
 
 
 def test_not_configured_means_unavailable():
+    """没配 Key 时 available() 为 False，解析直接返回 None。"""
     assert llm.available() is False
     assert llm.parse('把鸢尾花分成 3 类') is None
 
 
 def test_config_reads_env(monkeypatch):
+    """接口配置从环境变量读取，并去掉 base_url 末尾斜杠。"""
     monkeypatch.setenv('LLM_API_KEY', 'sk-test')
     monkeypatch.setenv('LLM_BASE_URL', 'http://127.0.0.1:8765/v1/')
     monkeypatch.setenv('LLM_MODEL', 'mock-model')
@@ -93,11 +96,13 @@ def test_failure_reason_is_recorded_for_ui(monkeypatch):
 
 
 def test_extract_json_tolerates_fence_and_prose():
+    """模型输出带 Markdown 代码块和前后废话时也能抠出 JSON。"""
     raw = '好的，解析如下：\n```json\n{"task_type": "clustering"}\n```\n完成'
     assert llm._extract_json(raw) == {'task_type': 'clustering'}
 
 
 def test_to_intent_validates_task_type():
+    """task_type 非法时整体作废，图表类型非法只按未指定处理。"""
     assert llm._to_intent({'task_type': 'classify'}, '随便') is None
     # 图表类型非法不再整包作废，只按「未指定图表」处理
     parsed = llm._to_intent({'task_type': 'clustering', 'chart': 'pie'}, '随便')
@@ -108,6 +113,7 @@ def test_to_intent_validates_task_type():
 
 
 def test_to_intent_maps_algorithm_and_chart():
+    """中文算法名应映射成工具编号，数据集提示原样保留。"""
     parsed = llm._to_intent({'task_type': 'classification', 'algorithm': '随机森林',
                              'dataset_hint': '健身会员', 'need_metrics': True,
                              'fill_missing': True}, '帮我看看这些会员会不会流失，用随机森林')
@@ -120,6 +126,7 @@ def test_to_intent_maps_algorithm_and_chart():
 
 
 def test_visualize_defaults_to_hist_when_chart_missing():
+    """可视化任务没给图表类型时默认直方图。"""
     parsed = llm._to_intent({'task_type': 'visualize'}, '给我画个图看看')
     assert parsed['task_type'] == 'visualize'
     assert parsed['chart'] == 'hist'
@@ -149,11 +156,13 @@ def test_chart_enum_placeholder_is_tolerated():
 
 
 def test_algo_placeholder_string_means_no_algorithm():
+    """模型照抄「空字符串」占位词应视为没有指定算法。"""
     parsed = llm._to_intent({'task_type': 'classification', 'algorithm': '空字符串'}, '做分类')
     assert parsed['algorithm'] is None
 
 
 def test_cluster_count_accepts_chinese_numeral():
+    """簇数写成中文「三」也能转成整数 3。"""
     parsed = llm._to_intent({'task_type': 'clustering', 'n_clusters': '三'}, '分成三类')
     assert parsed['n_clusters'] == 3
 
@@ -178,6 +187,7 @@ def test_thinking_mode_defaults_off_for_glm5(monkeypatch):
 
 
 def test_executor_prefers_llm_and_keeps_structure():
+    """执行器优先采用大模型解析结果，且字段结构与规则解析一致。"""
     fake = llm._to_intent({'task_type': 'visualize', 'chart': 'scatter',
                            'need_plot': True}, '画个散点图')
     original = llm.parse
@@ -193,6 +203,7 @@ def test_executor_prefers_llm_and_keeps_structure():
 
 
 def test_executor_falls_back_to_rules_when_llm_returns_none():
+    """大模型返回 None 时自动退回本地规则解析。"""
     original = llm.parse
     try:
         llm.parse = lambda text, timeout=10.0: None
@@ -205,7 +216,9 @@ def test_executor_falls_back_to_rules_when_llm_returns_none():
 
 
 def test_executor_rule_mode_skips_llm_entirely():
+    """use_llm=False 时完全不调用大模型。"""
     def boom(text, timeout=10.0):
+        """强制规则模式时若仍调用大模型，就应让测试失败。"""
         raise AssertionError('强制规则模式时不应调用大模型')
 
     original = llm.parse

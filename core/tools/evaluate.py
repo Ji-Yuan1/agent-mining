@@ -72,6 +72,7 @@ def _plot_folds(frame: pd.DataFrame, mean: float, std: float, algorithm: str) ->
 def cross_validation(ctx: dict, algo: str = 'T10', folds: int = 5,
                      stratify: bool = True, scale: bool = False,
                      random_state: int = 42) -> dict:
+    """T25 交叉验证：轮换切 K 折，每折轮流当测试集，输出各折指标与均值±标准差。"""
     data = ctx.get('data')
     target = ctx.get('target')
     if data is None:

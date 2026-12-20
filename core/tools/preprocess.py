@@ -20,6 +20,7 @@ from .common import feature_columns, numeric_columns
     outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def fill_missing(ctx: dict, method: str = 'mean', constant_value: float = 0.0,
                  columns: list | None = None) -> dict:
+    """T01 缺失值填充：按列用均值、中位数、众数或常数补空值，文本列自动用众数。"""
     df = ctx['data'].copy()
     cols = columns or [c for c in df.columns if df[c].isna().any()]
     if not cols:
@@ -52,6 +53,7 @@ def fill_missing(ctx: dict, method: str = 'mean', constant_value: float = 0.0,
     params=[Param('columns', 'columns', None, '参与标准化的列，留空表示全部数值特征')],
     outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def standardize(ctx: dict, columns: list | None = None) -> dict:
+    """T02 标准化：按列做零均值、单位方差变换；已划分数据时只用训练集拟合参数。"""
     df = ctx['data'].copy()
     target = ctx.get('target')
     cols = columns or numeric_columns(df, [target] if target else None)
@@ -90,6 +92,7 @@ def standardize(ctx: dict, columns: list | None = None) -> dict:
     ],
     outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def normalize(ctx: dict, low: float = 0.0, high: float = 1.0, columns: list | None = None) -> dict:
+    """T03 归一化：把数值列线性缩放到 [low, high]，默认 [0, 1]。"""
     if low >= high:
         raise ValueError('归一化区间下界必须小于上界')
     df = ctx['data'].copy()
@@ -98,6 +101,7 @@ def normalize(ctx: dict, low: float = 0.0, high: float = 1.0, columns: list | No
     scaler = MinMaxScaler(feature_range=(low, high))
     train, test = ctx.get('train'), ctx.get('test')
     if train is not None and test is not None:
+        # 与标准化同理：缩放范围只能用训练集计算，测试集和全量数据都按这个范围转换
         cols = [c for c in cols if c in train.columns and c in test.columns]
         if not cols:
             raise ValueError('没有可同时用于训练集与测试集的数值列')
@@ -125,6 +129,7 @@ def normalize(ctx: dict, low: float = 0.0, high: float = 1.0, columns: list | No
     ],
     outputs=['data'], task_types=['classification', 'clustering', 'regression'], priority='P0'))
 def encode_categorical(ctx: dict, method: str = 'label', columns: list | None = None) -> dict:
+    """T04 类别编码：文本列转成编号（标签编码）或拆成 0/1 列（独热编码）。"""
     df = ctx['data'].copy()
     target = ctx.get('target')
     cols = [c for c in df.columns if c != target and not pd.api.types.is_numeric_dtype(df[c])
@@ -180,6 +185,7 @@ def encode_categorical(ctx: dict, method: str = 'label', columns: list | None = 
     outputs=['train', 'test'], task_types=['classification', 'regression'], priority='P0'))
 def split_dataset(ctx: dict, test_size: float = 0.3, random_state: int = 42,
                   stratify: bool = True) -> dict:
+    """T05 训练测试划分：按比例切分数据，分类任务默认按类别分层抽样。"""
     df = ctx['data']
     target = ctx.get('target')
     if not target or target not in df.columns:
@@ -210,11 +216,13 @@ def split_dataset(ctx: dict, test_size: float = 0.3, random_state: int = 42,
     ],
     outputs=['data'], task_types=['clustering', 'classification'], priority='P1'))
 def pca_reduce(ctx: dict, n_components: int = 2, columns: list | None = None) -> dict:
+    """T06 主成分降维：先标准化再做 PCA，保留前 n_components 个主成分。"""
     df = ctx['data']
     target = ctx.get('target')
     cols = columns or feature_columns(df, target)
     if n_components > len(cols):
         raise ValueError(f'主成分个数不得超过特征数 {len(cols)}')
+    # PCA 对量纲敏感：先标准化，避免数值大的列主导主成分
     scaled = StandardScaler().fit_transform(df[cols])
     pca = PCA(n_components=n_components)
     reduced = pca.fit_transform(scaled)

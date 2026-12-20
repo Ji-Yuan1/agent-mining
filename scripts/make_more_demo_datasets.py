@@ -22,6 +22,7 @@ OUT_DIR = Path(__file__).resolve().parent.parent / '演示数据集'
 
 
 def write(name: str, header: list[str], rows: list[list]) -> None:
+    """把表头与数据行写成 UTF-8-BOM 的 CSV，并打印行列规模。"""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUT_DIR / name
     with path.open('w', encoding='utf-8-sig', newline='') as f:
@@ -102,6 +103,7 @@ def mobile_tier() -> None:
     }
 
     def pick(key: str, lo=None) -> np.ndarray:
+        """从某字段的正态分布里按组采样，可设置截断下界。"""
         out = np.zeros(n)
         for g, spec in specs.items():
             mu, sd = spec[key]

@@ -7,6 +7,7 @@ from core import compare, dataset_manager
 
 
 def chain(*tool_ids) -> list[dict]:
+    """把工具编号列表转成 Pipeline 需要的步骤字典列表。"""
     return [{"tool_id": tool_id, "params": {}} for tool_id in tool_ids]
 
 
@@ -24,6 +25,7 @@ def test_compare_reports_accuracy_gap():
 
 
 def test_diff_rows_skips_non_numeric_metrics():
+    """差值只比较数字指标，字符串、布尔与列表不参与。"""
     first = {"metrics": {"accuracy": 0.9, "algorithm": "决策树", "normalized": False, "classes": ["a"]}}
     second = {"metrics": {"accuracy": 0.8}}
     rows = compare.diff_rows(first, second)

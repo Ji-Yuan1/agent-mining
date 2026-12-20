@@ -30,6 +30,7 @@ CASES = [
 
 
 def main() -> None:
+    """在临时目录建独立注册表，逐份导入五份演示 CSV 并跑建议与自然语言任务。"""
     tmp = Path(tempfile.mkdtemp(prefix='dm_verify_'))
     dm.DB_PATH = tmp / 'registry.db'
     dm.UPLOAD_DIR = tmp / 'uploads'

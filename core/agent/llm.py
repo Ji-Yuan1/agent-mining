@@ -40,6 +40,7 @@ def last_error() -> str:
 
 
 def _set_error(text: str) -> None:
+    """记录最近一次大模型调用失败的原因。"""
     global _LAST_ERROR
     _LAST_ERROR = text
 
@@ -176,6 +177,7 @@ def _extract_json(content: str) -> dict[str, Any]:
 
 
 def _algo_tool_id(name: str) -> str | None:
+    """把模型给出的算法名映射成工具编号，取最长命中词避免歧义。"""
     name = (name or '').strip()
     if not name or name in ('空字符串', '无', 'none', 'None', 'unknown'):
         return None
@@ -204,6 +206,7 @@ def _chart_of(obj: dict[str, Any]) -> str:
 
 
 def _to_int(value) -> int | None:
+    """把模型返回的整数或中文数字转成 int，非法值返回 None。"""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):

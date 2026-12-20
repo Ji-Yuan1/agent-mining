@@ -13,6 +13,7 @@ from core.agent import executor
 
 
 def main() -> None:
+    """依次检查内置数据、工具数量、手动分类流程与自然语言任务。"""
     added = dataset_manager.ensure_builtin()
     print('内置数据集新增:', added)
     items = dataset_manager.list_datasets()

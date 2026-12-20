@@ -18,6 +18,7 @@ OUT = Path(__file__).resolve().parent.parent / '健身房会员续费.csv'
 
 
 def main() -> None:
+    """按固定随机种子生成续费数据，写入 CSV 并打印正负样本数。"""
     rng = np.random.default_rng(SEED)
 
     age = rng.integers(18, 61, ROWS)
