@@ -196,6 +196,10 @@ def parse(text: str) -> dict:
         generic_only = set(task_hits.get(task_type, [])) <= {'预测', '预测类别', '识别'}
         if expected_task != task_type and generic_only:
             task_type = expected_task
+    # 「用随机森林做回归」会被识别成随机森林分类器 T10，但任务已明确是回归：
+    # 对齐到同族的随机森林回归 T27，避免界面把算法线索显示成分类器。
+    if task_type == 'regression' and algorithm == 'T10':
+        algorithm = 'T27'
     # 「交叉验证」只有分类才有意义，它是明确建模信号，优先于"画图"这类弱信号
     if task_type == 'unknown' and cv_hit:
         task_type = 'classification'

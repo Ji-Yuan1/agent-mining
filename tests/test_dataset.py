@@ -169,3 +169,31 @@ def test_orphan_upload_csv_is_registered_again(tmp_path, monkeypatch):
     finally:
         dataset_manager.delete_dataset('u_0123456789')
         monkeypatch.setattr(dataset_manager, '_SYNCED', False)
+
+
+def test_resync_keeps_no_target_clustering_dataset(tmp_path, monkeypatch):
+    """注册表重建后，旁文件 target_col=null 的聚类数据仍应保持「无目标列」。"""
+    import json
+
+    uploads = tmp_path / 'uploads'
+    uploads.mkdir()
+    dataset_id = 'u_0123456790'
+    (uploads / f'{dataset_id}.csv').write_text(
+        '年龄,消费,品类\n18,120,数码\n25,80,服饰\n40,300,家居\n', encoding='utf-8')
+    (uploads / f'{dataset_id}.json').write_text(json.dumps({
+        'dataset_id': dataset_id, 'name': '纯聚类恢复集', 'target_col': None,
+        'task_type': 'clustering', 'created_at': '2026-12-20T00:00:00',
+    }, ensure_ascii=False), encoding='utf-8')
+    monkeypatch.setattr(dataset_manager, 'UPLOAD_DIR', uploads)
+    monkeypatch.setattr(dataset_manager, '_SYNCED', False)
+    try:
+        added = dataset_manager.sync_uploads(force=True)
+        assert dataset_id in added
+        meta = dataset_manager.find_dataset(dataset_id)
+        assert meta['target_col'] is None
+        assert meta['task_type'] == 'clustering'
+        assert meta['n_features'] == 3
+        assert meta['name'] == '纯聚类恢复集'
+    finally:
+        dataset_manager.delete_dataset(dataset_id)
+        monkeypatch.setattr(dataset_manager, '_SYNCED', False)

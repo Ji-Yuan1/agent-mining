@@ -220,3 +220,65 @@ def test_trend_wording_gets_honest_note():
     res = executor.run_task('把鸢尾花分成 3 类，看看以后会不会变', save_record=False)
     assert res['status'] == 'success'
     assert any('时间序列' in line for line in res['explanation'])
+
+
+def test_hierarchical_clustering_respects_requested_cluster_count():
+    """「层次聚类分成 2 类」必须真的聚成 2 簇，不能沿用默认的 3 簇。"""
+    res = executor.run_task('鸢尾花做层次聚类分成 2 类', save_record=False)
+    assert res['status'] == 'success', res.get('question')
+    t17 = next(step for step in res['plan']['steps'] if step['tool_id'] == 'T17')
+    assert t17['params'].get('n_clusters') == 2
+    assert res['metrics']['n_clusters'] == 2
+
+
+def test_normalize_request_is_not_overwritten_by_standardize():
+    """语句要求归一化并聚类时，不应再追加会覆盖归一化结果的标准化。"""
+    from core import dataset_manager
+    from core.agent import intent, selector
+
+    parsed = intent.parse('乳腺癌数据先归一化再聚类分成 2 类')
+    meta = next(m for m in dataset_manager.list_datasets() if m['dataset_id'] == 'breast_cancer')
+    plan = selector.build_plan(parsed, meta)
+    ids = [step['tool_id'] for step in plan['steps']]
+    assert 'T03' in ids
+    assert 'T02' not in ids
+
+
+def test_generic_predict_on_continuous_target_runs_regression():
+    """连续目标数据上的通用「预测」应按回归执行，而不是报「连续数值无法分类」。"""
+    res = executor.run_task('糖尿病数据预测血糖', save_record=False)
+    assert res['status'] == 'success', res.get('question')
+    assert res['intent']['task_type'] == 'regression'
+    assert 'r2' in res['metrics']
+    assert res['dataset']['dataset_id'] == 'diabetes'
+
+
+def test_explicit_classification_on_continuous_target_still_gives_advice():
+    """句子里明说「分类」时保持用户原意，给出无法分类的替代建议而不是偷偷改成回归。"""
+    res = executor.run_task('糖尿病数据做分类', save_record=False)
+    assert res['status'] == 'unsupported'
+    assert '连续数值' in res['question']
+
+
+def test_guard_steps_moves_scaling_after_split():
+    """大模型把标准化排在划分之前时，应挪到划分之后并记录修补说明。"""
+    steps = [
+        {'tool_id': 'T02', 'params': {}},
+        {'tool_id': 'T05', 'params': {}},
+        {'tool_id': 'T08', 'params': {}},
+    ]
+    kept, notes = executor._guard_steps(steps, 'target')
+    assert [step['tool_id'] for step in kept] == ['T05', 'T02', 'T08']
+    assert any('划分之后' in note for note in notes)
+
+
+def test_guard_steps_folds_scaling_into_cross_validation():
+    """大模型同时给出标准化与交叉验证时，缩放并进 T25 在每一折内部完成。"""
+    steps = [
+        {'tool_id': 'T02', 'params': {}},
+        {'tool_id': 'T25', 'params': {'algo': 'T08', 'folds': 5}},
+    ]
+    kept, notes = executor._guard_steps(steps, 'target')
+    assert [step['tool_id'] for step in kept] == ['T25']
+    assert kept[0]['params']['scale'] is True
+    assert any('每一折' in note for note in notes)

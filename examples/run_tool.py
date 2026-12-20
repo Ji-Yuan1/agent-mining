@@ -16,12 +16,13 @@ def main() -> None:
     ctx = {'data': df, 'target': meta['target_col']}
 
     print('可用工具：', len(list_tools()))
-    out = invoke('T02', ctx, {'columns': None})
-    print('标准化：', out['status'], out['message'])
-    ctx['data'] = out['data']
-
     out = invoke('T05', ctx, {'test_size': 0.3, 'random_state': 42})
     print('划分：', out['status'], out['message'])
+    ctx.update(out['state'])
+
+    # 先划分再标准化：缩放参数只在训练集上拟合，避免测试集信息泄漏
+    out = invoke('T02', ctx, {'columns': None})
+    print('标准化：', out['status'], out['message'])
     ctx.update(out['state'])
 
     out = invoke('T08', ctx, {'var_smoothing': 1e-9})

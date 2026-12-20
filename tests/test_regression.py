@@ -91,3 +91,34 @@ def test_agent_runs_housing_end_to_end():
     assert res['dataset']['dataset_id'] == 'california_housing'
     assert 'rmse' in res['metrics'] and 'r2' in res['metrics']
     assert any('R²' in line for line in res['explanation'])
+
+
+def test_plain_random_forest_with_regression_wording_maps_to_regressor():
+    """「用随机森林做回归」的算法线索应对齐到随机森林回归 T27。"""
+    parsed = intent_parser.parse('用随机森林对糖尿病数据做回归，给出 RMSE 和 R2')
+    assert parsed['task_type'] == 'regression'
+    assert parsed['algorithm'] == 'T27'
+
+
+def test_regression_with_text_features_auto_encodes_before_model():
+    """带文本特征列的回归数据：自然语言回归应自动补类别编码，而不是到模型步才报错。"""
+    import pandas as pd
+
+    name = '回归文本列验收样例'
+    n = 40
+    df = pd.DataFrame({
+        '面积': [50 + (i % 12) * 10 for i in range(n)],
+        '区域': ['东', '西', '南', '北'] * (n // 4),
+        '评分': [round(1 + (i % 9) * 0.5, 2) for i in range(n)],
+        '价格': [round(100 + i * 7.3 + (i % 5) * 1.7, 2) for i in range(n)],
+    })
+    record = dataset_manager.save_dataset(
+        df.to_csv(index=False).encode('utf-8'), 'regression_text_demo.csv', name, '价格')
+    try:
+        res = executor.run_task(f'用{name}数据做线性回归', save_record=False)
+        assert res['status'] == 'success', res.get('question') or res.get('result', {}).get('message')
+        ids = [step['tool_id'] for step in res['plan']['steps']]
+        assert ids.index('T04') < ids.index('T05') < ids.index('T26')
+        assert 'r2' in res['metrics']
+    finally:
+        dataset_manager.delete_dataset(record['dataset_id'])

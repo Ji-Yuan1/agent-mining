@@ -25,20 +25,22 @@ RECORD = ROOT / 'outputs' / '自然语言测试用例.md'
 
 # (分组, 一句话, 期望覆盖的功能, 期望状态)
 CASES = [
-    # 鸢尾花：分类六件套 + 聚类 + 可视化 + 降维
+    # 鸢尾花：分类六件套 + 聚类 + 可视化 + 降维 + 评估 + 画像
     ('鸢尾花 iris', '对鸢尾花数据集，用朴素贝叶斯进行分类，并给出分类结果的精确率和召回率', '分类·朴素贝叶斯 + 指标 + 混淆矩阵', 'success'),
     ('鸢尾花 iris', '鸢尾花数据用决策树分类', '分类·决策树', 'success'),
     ('鸢尾花 iris', '鸢尾花数据用随机森林分类，看准确率', '分类·随机森林', 'success'),
     ('鸢尾花 iris', '鸢尾花数据用KNN分类', '分类·KNN（会自动前置标准化）', 'success'),
     ('鸢尾花 iris', '鸢尾花数据用SVM分类', '分类·SVM（会自动前置标准化）', 'success'),
     ('鸢尾花 iris', '鸢尾花数据用逻辑回归分类', '分类·逻辑回归', 'success'),
+    ('鸢尾花 iris', '用鸢尾花数据做 5 折交叉验证，看看准确率稳不稳', '评估·5 折交叉验证', 'success'),
     ('鸢尾花 iris', '把鸢尾花分成 3 类，看看每一类长什么样', '聚类·K 均值 + 轮廓系数 + 聚类图', 'success'),
     ('鸢尾花 iris', '鸢尾花用密度聚类分群', '聚类·DBSCAN', 'success'),
-    ('鸢尾花 iris', '鸢尾花做层次聚类分成 2 类', '聚类·层次聚类', 'success'),
+    ('鸢尾花 iris', '鸢尾花做层次聚类分成 2 类', '聚类·层次聚类（必须真分成 2 簇）', 'success'),
     ('鸢尾花 iris', '鸢尾花降成两维再聚类，画出来', '降维 PCA + 聚类 + 图', 'success'),
     ('鸢尾花 iris', '鸢尾花数据画个散点图', '可视化·散点图', 'success'),
     ('鸢尾花 iris', '鸢尾花数据画个箱线图', '可视化·箱线图', 'success'),
     ('鸢尾花 iris', '鸢尾花数据看看分布', '可视化·直方图', 'success'),
+    ('鸢尾花 iris', '对鸢尾花数据集做数据概览', '数据概览·逐列画像', 'success'),
 
     # 红酒：高维、特征间关系
     ('红酒 wine', '红酒数据用随机森林分类，看准确率怎么样', '分类·随机森林（13 维）', 'success'),
@@ -60,10 +62,12 @@ CASES = [
 
     # 糖尿病：连续目标（回归数据集）
     ('糖尿病 diabetes', '糖尿病数据聚类分成 3 类', '回归数据集上做聚类', 'success'),
+    ('糖尿病 diabetes', '用糖尿病数据做线性回归，给出 RMSE', '回归·线性回归 + 指标 + 对比图', 'success'),
     ('糖尿病 diabetes', '糖尿病数据画个箱线图', '可视化·箱线图', 'success'),
     ('糖尿病 diabetes', '糖尿病数据看下相关性', '可视化·热力图', 'success'),
 
-    # 加州房价：回归数据集，分类应被拦下并给建议（负向用例）
+    # 加州房价：回归数据集
+    ('加州房价 california_housing', '预测加州房价，给出 RMSE 和 R²', '回归·随机森林回归（2 万行）', 'success'),
     ('加州房价 california_housing', '对加州房价数据做分类，给出准确率', '负向：连续目标不做分类，给替代建议', 'unsupported'),
     ('加州房价 california_housing', '加州房价数据画个散点图', '可视化·散点图（2 万行也能量）', 'success'),
 
@@ -85,9 +89,28 @@ CASES = [
 
 
 def brief(metrics: dict) -> str:
-    keys = ('accuracy', 'precision', 'recall', 'f1', 'n_clusters', 'silhouette', 'components', 'filled')
+    keys = ('accuracy', 'precision', 'recall', 'f1', 'n_clusters', 'silhouette', 'components',
+            'filled', 'r2', 'rmse', 'cv_accuracy_mean', 'n_rows')
     parts = [f'{k}={metrics[k]}' for k in keys if k in metrics]
     return '；'.join(parts) if parts else '—'
+
+
+# 语义断言：只比状态会漏掉「说 2 类却聚成 3 类」这类结果对了但语义错了的问题
+SEMANTIC_CHECKS = {
+    '对鸢尾花数据集，用朴素贝叶斯进行分类，并给出分类结果的精确率和召回率':
+        lambda res, ids: {'accuracy', 'precision', 'recall'} <= set(res.get('metrics', {})),
+    '鸢尾花数据用KNN分类': lambda res, ids: 'T02' in ids,
+    '鸢尾花数据用SVM分类': lambda res, ids: 'T02' in ids,
+    '用鸢尾花数据做 5 折交叉验证，看看准确率稳不稳':
+        lambda res, ids: ids == ['T25'] and res.get('metrics', {}).get('cv_folds') == 5,
+    '鸢尾花做层次聚类分成 2 类':
+        lambda res, ids: res.get('metrics', {}).get('n_clusters') == 2 and 'T17' in ids,
+    '把 手写数字 分成 10 类': lambda res, ids: res.get('metrics', {}).get('n_clusters') == 10,
+    '乳腺癌数据先归一化再聚类分成 2 类':
+        lambda res, ids: 'T03' in ids and 'T02' not in ids and res.get('metrics', {}).get('n_clusters') == 2,
+    '预测加州房价，给出 RMSE 和 R²':
+        lambda res, ids: {'r2', 'rmse'} <= set(res.get('metrics', {})) and 'T29' in ids,
+}
 
 
 def main() -> None:
@@ -100,7 +123,8 @@ def main() -> None:
         status = res['status']
         steps = [s['tool_id'] for s in res.get('plan', {}).get('steps', [])] if res.get('plan') else []
         dataset = res.get('dataset', {}).get('dataset_id', '—')
-        ok = status == expect
+        check = SEMANTIC_CHECKS.get(text)
+        ok = status == expect and (check is None or bool(check(res, steps)))
         rows.append({
             'group': group, 'text': text, 'cover': cover, 'status': status,
             'dataset': dataset, 'steps': '→'.join(steps) or '—',
@@ -111,13 +135,15 @@ def main() -> None:
         print(f"{'PASS' if ok else 'FAIL'}  {group:16s} {status:18s} {'→'.join(steps) or '—'}")
 
     passed = sum(1 for r in rows if r['verdict'] == '通过')
+    data_groups = sorted({r['group'] for r in rows if r['group'] != '边界用例'})
     lines = [
         '# 自然语言测试用例',
         '',
         f'生成时间：{datetime.now().strftime("%Y-%m-%d %H:%M")}；执行方式：本地规则解析（不联网、不调用大模型）。',
         '',
-        f'共 {len(rows)} 条，通过 {passed} 条。覆盖 {len({r["group"] for r in rows})} 个数据集、'
-        f'{len(list_tools())} 个工具中的预处理/分类/聚类/评估/可视化全部五类。',
+        f'共 {len(rows)} 条，通过 {passed} 条。覆盖 {len(data_groups)} 个数据集与边界用例，'
+        f'{len(list_tools())} 个工具中的画像/预处理/分类/回归/聚类/评估/可视化全部七类；'
+        '关键用例带语义断言（簇数、步骤顺序、指标存在性），不只比对状态。',
         '',
         '## 一、逐条结果',
         '',
@@ -138,8 +164,9 @@ def main() -> None:
               '## 三、注意事项', '',
               '- 句子务必写出数据集名（内置别名或上传时起的名字）。不写就会追问「请指明数据集」；'
               '替代办法是在左侧选中数据集并勾「强制使用侧栏中的数据集」。',
-              '- 同义替换可能落到追问（词典是白名单匹配），演示时用上面这 39 句最稳。',
-              '- 分类任务若对连续目标（加州房价、糖尿病）提出，会被拦下并给替代建议——这是有意设计。',
+              f'- 同义替换可能落到追问（词典是白名单匹配），演示时用上面这 {len(CASES)} 句最稳。',
+              '- 明说「分类」但目标列是连续数值（加州房价、糖尿病）时会被拦下并给替代建议——这是有意设计；'
+              '对连续目标只说通用「预测」（如「糖尿病数据预测血糖」）则按回归执行。',
               '- 「预测以后走势」这类时序需求不在范围内，系统会明确说明，不要当功能演示。',
               '- 上传数据集的名字建议控制在 4–8 个汉字且不含标点，太长或带符号会让名称匹配变难。']
     RECORD.parent.mkdir(parents=True, exist_ok=True)

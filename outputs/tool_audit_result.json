@@ -234,7 +234,7 @@
       "tool": "T27",
       "item": "随机森林回归预测与 sklearn 逐条一致",
       "ok": true,
-      "detail": "133 条预测逐条一致=True，最大偏差 5.68e-14"
+      "detail": "133 条预测逐条一致=True，最大偏差 8.53e-14"
     },
     {
       "tool": "T28",
@@ -312,7 +312,7 @@
       "tool": "智能体",
       "item": "回归语句自动跑通并给出 R² 与 RMSE",
       "ok": true,
-      "detail": "success，R²=0.7755，RMSE=0.5428"
+      "detail": "success，R²=0.7756，RMSE=0.5427"
     }
   ]
 }

@@ -15,7 +15,7 @@
 ## 二、目录结构
 
 ```
-project3_agent_mining/
+agent-mining/
 ├─ app.py                  界面入口
 ├─ core/
 │  ├─ dataset_manager.py   数据集注册表与取数
@@ -48,7 +48,7 @@ project3_agent_mining/
 
 ## 三、环境与安装
 
-- Python 3.10 及以上（本项目在 3.13 上验证）
+- Python 3.10 及以上（本项目在 3.11 上验证）
 - 依赖：`python -m pip install -r requirements.txt`
 
 ## 四、运行方式
@@ -69,7 +69,7 @@ python examples/run_tool.py
 
 ## 五、数据集说明
 
-内置六个数据集：iris 鸢尾花、wine 红酒、breast_cancer 乳腺癌、digits 手写数字、diabetes 糖尿病、california_housing 加州房价。前五个由 sklearn 随包提供；加州房价需首次联网下载，若下载失败会写入 `data/builtin_skip.json` 并在后续启动时跳过，不影响其余功能。
+内置六个数据集：iris 鸢尾花、wine 红酒、breast_cancer 乳腺癌、digits 手写数字、diabetes 糖尿病、california_housing 加州房价。六个数据集的 CSV 都随仓库分发（`data/builtin/`），首次启动直接读取、无需联网；只有删掉对应 CSV 时才会尝试调用 sklearn 在线下载，下载失败会写入 `data/builtin_skip.json` 并在后续启动时跳过，不影响其余功能。
 
 上传 CSV 时系统自动探测编码与分隔符、剔除全空列、推断任务类型，并以内容校验值做重复检查。目标列默认取最后一列，可在界面上修改。
 
@@ -129,7 +129,7 @@ python examples/run_tool.py
 
 - 范围：替换「语言理解」「流程规划」「结果解释」三个环节。数据集检索与工具执行仍走本地确定性逻辑，模型不接触数据、不生成代码、不执行工具。
 - 启用：配置环境变量 `LLM_API_KEY`（OpenAI 兼容接口，用 `LLM_BASE_URL`、`LLM_MODEL` 指向各自服务商），界面勾选「用大模型解析这句话」。也可写进项目根目录 `.env`，模板见 `.env.example`。本项目实测可用的是智谱 `glm-4-flash`：`LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4`。
-- 回退：没有 Key、请求超时（10 秒）、HTTP 报错或返回 JSON 不合规时，静默回退本地规则解析；界面用「解析来源」标明本次实际用的是大模型还是规则。
+- 回退：没有 Key、请求超时（默认 45 秒，可用 `LLM_TIMEOUT` 调整）、HTTP 报错或返回 JSON 不合规时，静默回退本地规则解析；界面用「解析来源」标明本次实际用的是大模型还是规则。
 - 离线验证：`python scripts\verify_llm.py` 会在本地起一个 mock 接口（`scripts\mock_llm_server.py`），真实走一遍 HTTP 解析与执行链路，不需要真实 Key；脚本会自动登记所需的演示数据集（`data/samples/fitness_churn_demo.csv`），干净环境可直接运行。
 - 取舍：规则链路不联网、结果可复现，适合答辩现场；大模型解析更懂口语，但结果不保证逐字复现，需要联网。
 
@@ -139,7 +139,7 @@ python examples/run_tool.py
 - 指标默认基于单次训练测试划分；需要判断稳定性时加 T25 交叉验证看均值与标准差。两者都只用于流程验证：没有超参数调优，也没有独立的外部测试集。
 - 图表保存于 `outputs/figs/`，运行记录保存于 `outputs/runs/`，可通过运行标识回溯。
 - 大模型解析是可选增强：依赖联网与 Key，输出经 JSON 校验后才使用，同一句话的解析结果不保证逐次一致；需要可复现演示时用规则链路。模型若「补」出原句里根本没提的算法或预处理（例如句子里没说决策树却返回决策树），代码会按原句用词校验并丢弃，避免同一句话因模型自由发挥选到不同分类器。
-- 部分内置数据集（如 california_housing）依赖在线下载，受限网络下会被跳过，见 `data/builtin_skip.json`。
+- 六个内置数据集的 CSV 随仓库分发，离线首启即可全部导入，不依赖在线下载（`data/builtin_skip.json` 仅在手动删除 CSV 后才会出现）。
 
 ## 九、模块分工对应
 
@@ -155,7 +155,7 @@ python examples/run_tool.py
 
 2026-11-28 在浏览器里真实点击验证过两条入口：手动九步链条在「健身会员流失演示」上跑出 accuracy 0.9222、precision 0.9101、recall 0.9167、F1 0.9132，与命令行脚本逐项一致；自然语言入口自动选配出「缺失值填充 → 类别编码 → 训练测试划分 → 决策树 → 分类指标 → 混淆矩阵」并跑通。过程与一致性核对见 `outputs/界面验证记录.md`；截图体积大不入库，需要时运行 `python scripts\ui_gui_verify.py` 在本地重新生成到 `outputs/gui_verify/`。
 
-2026-11-30 补验交叉验证：乳腺癌数据集上手动走「训练测试划分 → 朴素贝叶斯 → 分类指标 → 混淆矩阵 → 交叉验证」五步，单次划分 accuracy 0.9357，5 折交叉验证 0.9561 ± 0.0138，两张图与运行记录 `outputs/runs/run_20261130_143949_559.json` 一致；自然语言说「用鸢尾花数据做 5 折交叉验证」选配出「标准化 → 交叉验证」，报出 94.67% ± 2.98%。
+2026-11-30 补验交叉验证：乳腺癌数据集上手动走「训练测试划分 → 朴素贝叶斯 → 分类指标 → 混淆矩阵 → 交叉验证」五步，单次划分 accuracy 0.9357，5 折交叉验证 0.9561 ± 0.0138，两张图与运行记录 `outputs/runs/run_20261130_143949_559.json` 一致；自然语言说「用鸢尾花数据做 5 折交叉验证」选配出单步「交叉验证 T25」（缩放并进每折内部完成），报出 94.67% ± 2.98%。
 
 **切换数据集自动清空**：左侧数据集一换，上一个数据集编好的步骤链、上一次的运行结果与工具参数里的列名勾选都会清掉，并在侧栏提示「已切换到 xx：上一个数据集的步骤链与结果已清空」。理由是步骤链绑着数据的具体列（例如此前在乳腺癌上编的「类别编码 → 划分 → 朴素贝叶斯 → 相关性热力图」在只有 178 行、无文本列的 wine 上并不成立），留着会让人误以为新数据能直接跑。侧栏另有「🔄 刷新页面」按钮，清空步骤与结果但保留数据集选择，用于从头再来。实现在 `app.py` 的 `reset_page_state()` 与 `active_dataset_id` 变化检测。
 
@@ -175,6 +175,7 @@ python examples/run_tool.py
 python -m pytest -q                  # 单元测试与界面冒烟
 python scripts\smoke_check.py        # 注册表与数据链路冒烟
 python scripts\verify_cases.py       # 八条用例，输出 outputs/验证用例记录.md
+python scripts\nl_test_matrix.py     # 43 条自然语言用例（含语义断言），输出 outputs/自然语言测试用例.md
 python scripts\verify_llm.py         # 大模型链路（用本地 mock，不消耗额度）
 ```
 

@@ -16,6 +16,10 @@ sys.path.insert(0, str(OUT_DIR.parent))
 from core.dataset_manager import infer_task_type  # noqa: E402
 
 FILES = [
+    ('门店销售流水.csv', '销售额(元)'),
+    ('学生成绩是否通过.csv', '是否通过'),
+    ('电商订单退货.csv', '是否退货'),
+    ('用户行为分群.csv', None),
     ('医院门诊候诊时长.csv', '候诊时长(分钟)'),
     ('信用卡交易欺诈.csv', '是否欺诈'),
     ('手机套餐用户分层.csv', None),

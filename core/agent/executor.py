@@ -119,7 +119,8 @@ def _guard_steps(steps: list[dict], target: str | None) -> tuple[list[dict], lis
     目标列当成普通特征喂进编码器。这里做三件事，全部记录到 notes 里让用户看见：
     1. 编码类工具的参数里若出现目标列，直接剔除；
     2. 训练测试划分与交叉验证同时出现时，去掉划分（交叉验证自带切分与建模）；
-    3. 预处理步骤被排到划分之后时，挪到划分之前。
+    3. 预处理步骤被排到划分之后时，挪到划分之前；
+    4. 标准化/归一化排在划分之前时挪到划分之后，与交叉验证同现时并入 T25 在每折内部完成。
     """
     notes: list[str] = []
     kept: list[dict] = []
@@ -157,7 +158,56 @@ def _guard_steps(steps: list[dict], target: str | None) -> tuple[list[dict], lis
             names = '、'.join(get_spec(s['tool_id']).name for s in late)
             notes.append(f'{names}原本排在「训练测试划分」之后，已挪到划分之前'
                          '（否则训练集与测试集编码不一致）')
+
+    # 缩放步骤（T02 标准化 / T03 归一化）：划分后做才是正确做法（只用训练集拟合），
+    # 交叉验证则必须并进 T25 在每一折内部做，放在外面同样会用上测试折信息。
+    scale_ids = {'T02', 'T03'}
+    if 'T25' in [s['tool_id'] for s in kept] and any(s['tool_id'] in scale_ids for s in kept):
+        kept = [s for s in kept if s['tool_id'] not in scale_ids]
+        for step in kept:
+            if step['tool_id'] == 'T25':
+                step['params']['scale'] = True
+        notes.append('交叉验证自带数据切分，标准化/归一化已并入 T25 在每一折内部完成，避免数据泄漏')
+
+    split_at = next((i for i, s in enumerate(kept) if s['tool_id'] == 'T05'), None)
+    if split_at is not None:
+        early_scale = [s for s in kept[:split_at] if s['tool_id'] in scale_ids]
+        if early_scale:
+            rest = [s for s in kept if s['tool_id'] not in scale_ids]
+            at = next(i for i, s in enumerate(rest) if s['tool_id'] == 'T05')
+            kept = rest[:at + 1] + early_scale + rest[at + 1:]
+            names = '、'.join(get_spec(s['tool_id']).name for s in early_scale)
+            notes.append(f'{names}原本排在「训练测试划分」之前，已挪到划分之后'
+                         '（只用训练集拟合缩放参数，避免测试集信息泄漏）')
     return kept, notes
+
+
+_GENERIC_CLASSIFICATION_TERMS = {'预测', '预测类别'}
+_EXPLICIT_CLASSIFICATION_CUES = ('分类', '判别', '识别', '归类', '打标签', '流失', '会不会', '是否',
+                                 '哪些人', '二分类', '多分类', '类别')
+
+
+def _align_task_with_dataset(parsed: dict, meta: dict) -> dict:
+    """当数据集目标列是连续数值、语句只说了通用「预测」时，把任务对齐为回归。
+
+    例：「糖尿病数据预测血糖」里的「预测」只是通用动词，不代表类别预测；糖尿病的目标列是
+    连续数值，应当按回归执行，而不是因为「连续数值无法分类」整体拒绝。
+    句子里出现明确分类说法（分类、判别、是否、会不会、流失……）时保持用户原意不改。
+    """
+    if parsed.get('task_type') != 'classification' or meta.get('task_type') != 'regression':
+        return parsed
+    terms = parsed.get('evidence', {}).get('task_terms', {}).get('classification')
+    if terms is not None and set(terms) != {'模型判断'}:
+        generic_only = set(terms) <= _GENERIC_CLASSIFICATION_TERMS
+    else:
+        text = parsed.get('text', '')
+        generic_only = not any(cue in text for cue in _EXPLICIT_CLASSIFICATION_CUES)
+    if not generic_only:
+        return parsed
+    ambiguous = [item for item in parsed.get('ambiguous', []) if item != 'task']
+    evidence = dict(parsed.get('evidence') or {})
+    evidence['task_adjusted'] = '数据集目标列是连续数值，将通用「预测」动作按回归任务处理'
+    return {**parsed, 'task_type': 'regression', 'ambiguous': ambiguous, 'evidence': evidence}
 
 
 def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
@@ -240,7 +290,9 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
         return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
                 'question': f'数据集不可用：{exc}'}
 
-    # 数据集定下来后回填到解析结果里，避免「线索：未指定」和「实际使用 xxx」看着矛盾
+    # 数据集定下来后：先把连续目标上的通用「预测」对齐成回归，再回填数据集名称到描述里
+    parsed = _align_task_with_dataset(parsed, meta)
+    base['intent'] = parsed
     base['describe'] = intent_parser.describe({**parsed, 'datasets': [
         {'dataset_id': '', 'terms': [meta['name']]}]})
     report('检索数据集', 0.3, f'使用「{meta["name"]}」（{dataset_id}）')
@@ -440,7 +492,8 @@ def explain(result: dict, meta: dict, parsed: dict, plan: dict) -> list[str]:
             lines.append('召回率高于精确率，误报相对较多，需结合业务判断哪类错误代价更高。')
         if n_test and n_test < 50:
             lines.append(f'测试集仅 {n_test} 条，指标波动较大，宜作为流程验证而非最终评估。')
-        if not parsed.get('standardize') and algo in ('K 近邻', '支持向量机', '逻辑回归'):
+        if (not parsed.get('standardize') and not parsed.get('normalize')
+                and algo in ('K 近邻', '支持向量机', '逻辑回归')):
             lines.append('该模型对特征尺度敏感，本次未做标准化，指标可能偏低于标准化后的结果。')
 
     if task == 'regression' and 'r2' in metrics:

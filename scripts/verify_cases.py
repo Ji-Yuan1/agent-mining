@@ -1,4 +1,4 @@
-"""验证用例：按规划书表10 的八条用例逐条执行，输出验证记录。"""
+"""验证用例：按任务书要求与项目约定的八条用例逐条执行，输出验证记录。"""
 from __future__ import annotations
 
 import sys
@@ -24,17 +24,19 @@ def ensure_sample() -> dict:
     for item in dataset_manager.list_datasets():
         if item['name'] == '客户流失样例':
             return item
-    features, labels = make_classification(
-        n_samples=200, n_features=5, n_informative=3, n_redundant=0,
-        n_classes=2, flip_y=0.05, random_state=7)
-    frame = pd.DataFrame(features, columns=[f'feature_{i}' for i in range(1, 6)])
-    frame['churn'] = labels
-    rng = np.random.default_rng(7)
-    for col in [c for c in frame.columns if c != 'churn']:
-        frame.loc[rng.random(len(frame)) < 0.04, col] = np.nan
     SAMPLE_DIR.mkdir(parents=True, exist_ok=True)
     path = SAMPLE_DIR / 'customer_churn_sample.csv'
-    frame.to_csv(path, index=False, encoding='utf-8')
+    if not path.exists():
+        # 仅在仓库没有现成文件时才生成，避免不同 sklearn 版本覆盖已提交的样例导致数据漂移
+        features, labels = make_classification(
+            n_samples=200, n_features=5, n_informative=3, n_redundant=0,
+            n_classes=2, flip_y=0.05, random_state=7)
+        frame = pd.DataFrame(features, columns=[f'feature_{i}' for i in range(1, 6)])
+        frame['churn'] = labels
+        rng = np.random.default_rng(7)
+        for col in [c for c in frame.columns if c != 'churn']:
+            frame.loc[rng.random(len(frame)) < 0.04, col] = np.nan
+        frame.to_csv(path, index=False, encoding='utf-8')
     return dataset_manager.save_dataset(path.read_bytes(), path.name, '客户流失样例', 'churn')
 
 
@@ -87,21 +89,22 @@ def main() -> None:
         rows.append({'id': case_id, 'text': text, 'status': status, 'plan': plan,
                      'metrics': brief(metrics), 'verdict': verdict, 'note': note})
 
-    # U04：手动流程做标准化前后对比
-    pipe_a = Pipeline('wine').add_step('T02').add_step('T05').add_step('T11').add_step('T13')
+    # U04：手动流程做「划分后标准化」与「不标准化」的对比（标准化只在训练集拟合，避免泄漏）
+    pipe_a = Pipeline('wine').add_step('T05').add_step('T02').add_step('T11').add_step('T13')
     pipe_b = Pipeline('wine').add_step('T05').add_step('T11').add_step('T13')
     res_a = pipe_a.run(save_record=False)
     res_b = pipe_b.run(save_record=False)
-    ok = res_a['status'] == res_b['status'] == 'success'
+    ok = (res_a['status'] == res_b['status'] == 'success'
+          and not any('泄漏' in text for text in res_a.get('warnings', [])))
     row = {
         'id': 'U04',
         'text': '红酒数据标准化前后用支持向量机各跑一次，对比准确率',
         'status': 'success' if ok else 'error',
-        'plan': '分支一：标准化→划分→SVM→指标；分支二：划分→SVM→指标',
+        'plan': '分支一：划分→标准化→SVM→指标；分支二：划分→SVM→指标',
         'metrics': (f"标准化 accuracy={res_a['metrics'].get('accuracy')}；"
                     f"未标准化 accuracy={res_b['metrics'].get('accuracy')}"),
         'verdict': '通过' if ok else '未通过',
-        'note': '两条分支均跑通，指标可直接对比，说明同一步骤的工具与参数可替换',
+        'note': '两条分支均跑通且无数据泄漏，指标可直接对比，说明同一步骤的工具与参数可替换',
     }
     rows.insert(3, row)
     order = {f'U{i:02d}': i for i in range(1, 9)}

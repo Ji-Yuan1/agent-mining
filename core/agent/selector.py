@@ -90,8 +90,12 @@ def _build_full_plan(intent: dict, meta: dict) -> dict:
                     '画预测值与真实值对比图']
     elif task == 'clustering':
         chosen = algo if algo in {'T15', 'T16', 'T17'} else 'T15'
-        params = {'n_clusters': intent.get('n_clusters') or 3, 'random_state': 42} \
-            if chosen == 'T15' else {}
+        if chosen == 'T15':
+            params = {'n_clusters': intent.get('n_clusters') or 3, 'random_state': 42}
+        elif chosen == 'T17':
+            params = {'n_clusters': intent.get('n_clusters') or 3}
+        else:
+            params = {}
         steps += [{'tool_id': 'T02', 'params': {}},
                   {'tool_id': chosen, 'params': params},
                   {'tool_id': 'T18', 'params': {}},
@@ -118,7 +122,12 @@ def _build_full_plan(intent: dict, meta: dict) -> dict:
 
 
 def build_plan(intent: dict, meta: dict) -> dict:
-    """按任务类型与线索生成步骤链，返回步骤、理由与是否受支持。"""
+    """按任务类型与线索生成步骤链，返回步骤、理由与是否受支持。
+
+    所有建模任务（分类/回归/聚类）共用同一套数据实况预处理：检测到缺失值就补 T01、
+    存在文本特征列就补 T04；随后再按任务类型排划分、缩放、模型与评估步骤。
+    这样带文本列与缺失值的回归数据集也不会在模型步骤才报「特征列含非数值字段」。
+    """
     task = intent['task_type']
     algo = intent['algorithm']
     steps: list[dict] = []
@@ -126,25 +135,6 @@ def build_plan(intent: dict, meta: dict) -> dict:
 
     if task == 'full':
         return _build_full_plan(intent, meta)
-
-    if task == 'regression':
-        # 回归任务的目标列必须是连续数值；目标列是离散类别时更像分类数据，直接说明并给替代建议
-        if meta.get('task_type') == 'classification':
-            return {'steps': [], 'reasons': [
-                f'数据集「{meta.get("name")}」的目标列「{meta.get("target_col")}」是离散类别，'
-                '不适合预测连续数值。可以改用「分类」任务；确实要做回归，请换成目标列为连续数值的数据'],
-                'supported': False}
-        chosen = algo if algo in {'T26', 'T27'} else 'T27'
-        steps.append({'tool_id': 'T05',
-                      'params': {'test_size': 0.3, 'random_state': 42, 'stratify': False}})
-        reasons.append('回归任务先划分训练集与测试集；目标列是连续值，不做分层抽样')
-        steps.append({'tool_id': chosen, 'params': {}})
-        reasons.append(f'按算法线索选配回归模型 {chosen}；未指定时用随机森林回归作为基线')
-        steps.append({'tool_id': 'T28', 'params': {}})
-        reasons.append('计算 MAE、RMSE 与 R²，衡量预测值和真实值相差多少')
-        steps.append({'tool_id': 'T29', 'params': {}})
-        reasons.append('画预测值与真实值对比散点，点越贴近对角线说明预测越准')
-        return {'steps': steps, 'reasons': reasons, 'supported': True}
 
     if task == 'profile':
         steps.append({'tool_id': 'T30', 'params': {}})
@@ -166,31 +156,14 @@ def build_plan(intent: dict, meta: dict) -> dict:
             reasons.append('语句未指明图表类型，默认输出分布直方图')
         return {'steps': steps, 'reasons': reasons, 'supported': True}
 
-    text_cols, missing_total = probe(meta)
-
-    if intent.get('fill_missing') or missing_total > 0:
-        steps.append({'tool_id': 'T01', 'params': {'method': 'mean'}})
-        if intent.get('fill_missing'):
-            reasons.append('语句提到缺失值，先执行缺失值填充')
-        else:
-            reasons.append(f'数据实况检测到 {missing_total} 处缺失值，先填充分布参数')
-
-    if text_cols:
-        steps.append({'tool_id': 'T04', 'params': {'method': 'label'}})
-        reasons.append(f'数据含文本特征列（{"、".join(text_cols)}），先做标签编码')
-
-    if intent.get('normalize'):
-        steps.append({'tool_id': 'T03', 'params': {'low': 0.0, 'high': 1.0}})
-        reasons.append('语句提到归一化')
-
-    if intent.get('standardize') or task == 'clustering' or algo in DISTANCE_TOOLS:
-        steps.append({'tool_id': 'T02', 'params': {}})
-        why = '语句要求标准化' if intent.get('standardize') else (
-            '聚类与距离类模型对特征尺度敏感，默认标准化')
-        reasons.append(why)
-
+    # 目标类型前置校验放在最前：任务与数据不匹配时直接给替代建议，不白排预处理步骤
+    if task == 'regression' and meta.get('task_type') == 'classification':
+        return {'steps': [], 'reasons': [
+            f'数据集「{meta.get("name")}」的目标列「{meta.get("target_col")}」是离散类别，'
+            '不适合预测连续数值。可以改用「分类」任务；确实要做回归，请换成目标列为连续数值的数据'],
+            'supported': False}
     if task == 'classification':
-        # 前置校验：分类需要离散类别标签，目标列是连续数值（如房价）时直接说明并给替代建议，
+        # 分类需要离散类别标签，目标列是连续数值（如房价）时直接说明并给替代建议，
         # 而不是让分类器在执行阶段抛底层异常
         target = meta.get('target_col')
         try:
@@ -205,6 +178,46 @@ def build_plan(intent: dict, meta: dict) -> dict:
                 '没有类别标签，无法直接做分类任务。可以改用「聚类分组」让数据自动分组，'
                 '或用「画图看数据」先分析分布；如果确实需要分类，请先把目标列分成几个档（如 低/中/高）再上传'],
                 'supported': False}
+
+    text_cols, missing_total = probe(meta)
+
+    if intent.get('fill_missing') or missing_total > 0:
+        steps.append({'tool_id': 'T01', 'params': {'method': 'mean'}})
+        if intent.get('fill_missing'):
+            reasons.append('语句提到缺失值，先执行缺失值填充')
+        else:
+            reasons.append(f'数据实况检测到 {missing_total} 处缺失值，先填充缺失值')
+
+    if text_cols:
+        steps.append({'tool_id': 'T04', 'params': {'method': 'label'}})
+        reasons.append(f'数据含文本特征列（{"、".join(text_cols)}），先做标签编码')
+
+    if intent.get('normalize'):
+        steps.append({'tool_id': 'T03', 'params': {'low': 0.0, 'high': 1.0}})
+        reasons.append('语句提到归一化')
+
+    # 聚类与距离类模型默认标准化；但语句已要求归一化时不再追加标准化，
+    # 否则归一化结果会被随后的标准化覆盖，白做一步。
+    wants_default_scale = (task == 'clustering' or algo in DISTANCE_TOOLS) and not intent.get('normalize')
+    if intent.get('standardize') or wants_default_scale:
+        steps.append({'tool_id': 'T02', 'params': {}})
+        why = '语句要求标准化' if intent.get('standardize') else '聚类与距离类模型对特征尺度敏感，默认标准化'
+        reasons.append(why)
+
+    if task == 'regression':
+        chosen = algo if algo in {'T26', 'T27'} else 'T27'
+        steps.append({'tool_id': 'T05',
+                      'params': {'test_size': 0.3, 'random_state': 42, 'stratify': False}})
+        reasons.append('回归任务先划分训练集与测试集；目标列是连续值，不做分层抽样')
+        steps.append({'tool_id': chosen, 'params': {}})
+        reasons.append(f'按算法线索选配回归模型 {chosen}；未指定时用随机森林回归作为基线')
+        steps.append({'tool_id': 'T28', 'params': {}})
+        reasons.append('计算 MAE、RMSE 与 R²，衡量预测值和真实值相差多少')
+        steps.append({'tool_id': 'T29', 'params': {}})
+        reasons.append('画预测值与真实值对比散点，点越贴近对角线说明预测越准')
+        return {'steps': _scale_after_split(steps), 'reasons': reasons, 'supported': True}
+
+    if task == 'classification':
         chosen = algo if algo in {'T07', 'T08', 'T09', 'T10', 'T11', 'T12'} else 'T08'
         if intent.get('cross_validate'):
             folds = intent.get('cv_folds') or 5
@@ -242,9 +255,15 @@ def build_plan(intent: dict, meta: dict) -> dict:
         k = intent.get('n_clusters') or 3
         steps.append({'tool_id': 'T15', 'params': {'n_clusters': k, 'random_state': 42}})
         reasons.append(f'按簇数线索选配 K 均值，簇数取 {k}；未指定时按默认 3 并在此注明')
+    elif chosen == 'T17':
+        k = intent.get('n_clusters') or 3
+        steps.append({'tool_id': 'T17', 'params': {'n_clusters': k}})
+        reasons.append(f'按簇数线索选配层次聚类，簇数取 {k}；未指定时按默认 3 并在此注明')
     else:
         steps.append({'tool_id': chosen, 'params': {}})
         reasons.append(f'按算法线索选配聚类工具 {chosen}')
+        if intent.get('n_clusters'):
+            reasons.append('密度聚类按邻域密度自动决定簇数，不使用语句里的簇数')
     steps.append({'tool_id': 'T18', 'params': {}})
     reasons.append('用轮廓系数评估簇结构')
     steps.append({'tool_id': 'T23', 'params': {'label_col': 'cluster'}})

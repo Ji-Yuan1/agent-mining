@@ -237,15 +237,23 @@ def sync_uploads(force: bool = False) -> list[str]:
                 continue
             if df.empty or df.shape[1] < 2:
                 continue
-            side_target = meta.get('target_col')
-            target = side_target if side_target in df.columns else df.columns[-1]
+            if 'target_col' in meta:
+                side_target = meta.get('target_col')
+                # 旁文件里 target_col 为 null 表示「不设目标列」（聚类数据），
+                # 不能当成缺失而回退到最后一列，否则重建注册表后聚类数据会变成分类数据
+                if side_target in (None, ''):
+                    target = None
+                else:
+                    target = side_target if side_target in df.columns else df.columns[-1]
+            else:
+                target = df.columns[-1]
             record = {
                 'dataset_id': dataset_id,
                 'name': str(meta.get('name') or f'未命名数据集（{dataset_id}）'),
                 'source': 'upload',
                 'task_type': str(meta.get('task_type') or infer_task_type(df, target)),
                 'n_samples': len(df),
-                'n_features': df.shape[1] - 1,
+                'n_features': df.shape[1] - (1 if target else 0),
                 'target_col': target,
                 'file_path': str(path),
                 'checksum': checksum_of(path),

@@ -66,3 +66,40 @@ def test_branch_compare_panel_produces_diff_table():
     assert not at.exception
     tables = [list(d.value.columns) for d in at.dataframe]
     assert any('差值（B−A）' in columns for columns in tables), tables
+
+
+def test_manual_recommended_flow_runs_end_to_end():
+    """手动模式：一键填入推荐流程 → 执行流程 → 结果区出现指标。"""
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    at.session_state['steps'] = []
+    at.run()
+    [b for b in at.button if b.label == '一键填入推荐流程'][0].click()
+    at.run()
+    ids = [step['tool_id'] for step in at.session_state['steps']]
+    assert 'T05' in ids and 'T13' in ids, '分类数据集推荐流程应包含划分与指标'
+    [b for b in at.button if b.label == '执行流程'][0].click()
+    at.run()
+    assert not at.exception
+    res = at.session_state['manual_result']
+    assert res['status'] == 'success'
+    assert 'accuracy' in res['metrics'] and res['metrics']['accuracy'] > 0
+
+
+def test_natural_language_entry_runs_taskbook_example():
+    """自然语言窗口：任务书示例问句应直接给出准确率、精确率与召回率。"""
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    at.sidebar.radio[0].set_value('自然语言')
+    at.run()
+    box = next(w for w in at.text_area if w.label == '任务描述')
+    box.set_value('对鸢尾花数据集，用朴素贝叶斯进行分类，并给出分类结果的精确率和召回率')
+    at.run()
+    next(b for b in at.button if b.label == '执行').click()
+    at.run()
+    assert not at.exception
+    res = at.session_state['agent_result']
+    assert res['status'] == 'success'
+    metrics = res['metrics']
+    assert {'accuracy', 'precision', 'recall'} <= set(metrics)
+    assert res['explanation']
