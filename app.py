@@ -39,7 +39,7 @@ def _require_streamlit_runtime() -> None:
 
 _require_streamlit_runtime()
 
-st.set_page_config(page_title='数据挖掘自动化工具', layout='wide')
+st.set_page_config(page_title='数据挖掘自动化工具', layout='wide', initial_sidebar_state='auto')
 
 # 界面语言统一为中文：框架自带的英文按钮与文件大小提示用样式替换/隐藏，不影响任何功能
 st.markdown("""
@@ -51,6 +51,12 @@ st.markdown("""
 [data-testid="stFileUploaderDropzone"] button p::after {
     content: "选择文件"; font-size: 0.9rem; font-weight: 500;}
 [data-testid="stFileUploaderDropzoneInstructions"] {display: none;}
+/* 窄屏把并排的列改成上下排列，避免手动两栏、指标卡被挤成细条 */
+@media (max-width: 900px) {
+    [data-testid="stHorizontalBlock"] {flex-wrap: wrap;}
+    [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 100% !important; width: 100% !important; min-width: 100% !important;}
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -136,6 +142,13 @@ PARAM_LABELS = {
     'T25.stratify': '分层分折（保持各折类别比例）', 'T25.random_state': '随机种子（固定后结果可复现）',
     'T26.fit_intercept': '是否拟合截距',
     'T27.n_estimators': '树的棵数', 'T27.max_depth': '每棵树的最大深度',
+}
+# 手动模式默认折叠的高级参数（工具编号.参数名）：日常使用保持默认即可
+ADVANCED_PARAMS = {
+    'T01.columns', 'T02.columns', 'T03.low', 'T03.high', 'T03.columns', 'T04.columns',
+    'T05.random_state', 'T06.columns', 'T07.metric', 'T08.var_smoothing',
+    'T11.C', 'T12.C', 'T12.max_iter', 'T15.init', 'T15.random_state', 'T18.metric',
+    'T25.stratify', 'T25.random_state', 'T26.fit_intercept',
 }
 METRIC_LABELS = {
     'accuracy': '准确率（预测对的比例）', 'precision': '精确率（报"是"的里真是"是"的比例）',
@@ -234,6 +247,66 @@ TOOL_PLAIN = {
 }
 
 
+def _render_param_widget(param, spec, meta: dict, df: pd.DataFrame):
+    """按参数类型渲染一个控件并返回当前值：数字 / 勾选 / 下拉 / 多选列 / 文本。"""
+    key = f'param_{spec.tool_id}_{param.name}'
+    param_help = f'默认值：{fmt_default(param.default)}；留空或保持默认即按推荐值处理。'
+    if param.type == 'int':
+        low = int(param.min) if param.min is not None else 1
+        high = int(param.max) if param.max is not None else 1000
+        default = int(param.default) if param.default is not None else low
+        return st.number_input(param.desc or param.name, min_value=low, max_value=high,
+                               value=min(max(default, low), high), key=key, help=param_help)
+    if param.type == 'float':
+        low_f = float(param.min) if param.min is not None else 0.0
+        high_f = float(param.max) if param.max is not None else 100.0
+        default_f = float(param.default) if param.default is not None else low_f
+        return st.number_input(param.desc or param.name, min_value=low_f, max_value=high_f,
+                               value=min(max(default_f, low_f), high_f), key=key, help=param_help)
+    if param.type == 'bool':
+        return st.checkbox(param.desc or param.name, value=bool(param.default), key=key, help=param_help)
+    if param.type == 'choice':
+        default_index = param.choices.index(param.default) if param.default in param.choices else 0
+        return st.selectbox(param.desc or param.name, param.choices, index=default_index, key=key,
+                            format_func=lambda v: CHOICE_LABELS.get(v, v), help=param_help)
+    if param.type == 'columns':
+        target = meta['target_col']
+        numeric = [c for c in df.columns if c != target and pd.api.types.is_numeric_dtype(df[c])]
+        text = [c for c in df.columns if c != target and not pd.api.types.is_numeric_dtype(df[c])]
+        if getattr(param, 'kind', 'numeric') == 'text':
+            candidates, kind_hint = text, '文本列'
+        elif getattr(param, 'kind', 'numeric') == 'any':
+            candidates, kind_hint = numeric + text, '全部列'
+        else:
+            candidates, kind_hint = numeric, '数值列'
+        if not candidates:
+            st.caption(f'当前数据集没有可选的{kind_hint}（已排除目标列 {target}），留空即按默认处理。')
+        picked_cols = st.multiselect(
+            param.desc or param.name, candidates, default=None, key=key,
+            help=f'候选为{kind_hint}；留空表示按工具默认规则自动选择。')
+        return picked_cols or None
+    return st.text_input(param.desc or param.name, value=str(param.default or ''), key=key, help=param_help)
+
+
+def _needed_preprocess_steps(df: pd.DataFrame, meta: dict, steps: list[dict]) -> list[dict]:
+    """检查建模前是否缺 T01/T04，返回需要补到步骤链最前面的预处理步骤。"""
+    target = meta.get('target_col')
+    features = [c for c in df.columns if c != target]
+    if not features:
+        return []
+    model_ids = {'T07', 'T08', 'T09', 'T10', 'T11', 'T12', 'T15', 'T16', 'T17', 'T25', 'T26', 'T27'}
+    ids = [step['tool_id'] for step in steps]
+    first_model = next((i for i, tool_id in enumerate(ids) if tool_id in model_ids), len(ids))
+    before_model = ids[:first_model]
+    missing: list[dict] = []
+    if df[features].isna().any().any() and 'T01' not in before_model:
+        missing.append({'tool_id': 'T01', 'params': {'method': 'mean'}})
+    has_text = any(not pd.api.types.is_numeric_dtype(df[c]) for c in features)
+    if has_text and 'T04' not in before_model:
+        missing.append({'tool_id': 'T04', 'params': {'method': 'label'}})
+    return missing
+
+
 def _recommended_plan(meta: dict) -> dict:
     """按当前数据集的任务类型生成默认推荐步骤链。"""
     intent = {'task_type': meta['task_type'], 'algorithm': None, 'datasets': [],
@@ -265,7 +338,7 @@ def reset_page_state() -> None:
     st.session_state['plan_reasons'] = None
     for key in [k for k in list(st.session_state.keys())
                 if k.startswith('param_') or k.startswith('branch_')
-                or k in ('example_pick', 'pending_nl_run', 'pending_mode',
+                or k in ('example_pick', 'pending_nl_run', 'pending_mode', 'confirm_reset',
                          'compare_result', 'cmp_dataset')]:
         st.session_state.pop(key, None)
 
@@ -297,19 +370,21 @@ KEY_METRICS = [
 
 
 def render_metric_cards(metrics: dict) -> None:
-    """把最关键的指标做成指标卡，避免"跑完了但不知道结果在哪"。"""
+    """把全部核心指标做成指标卡网格，每行最多 4 张。"""
     shown = [(label, metrics[key], fmt) for key, label, fmt in KEY_METRICS
              if key in metrics and isinstance(metrics[key], (int, float))]
     if not shown:
         return
-    columns = st.columns(len(shown[:4]))
-    for column, (label, value, fmt) in zip(columns, shown[:4]):
-        if fmt == 'pct':
-            column.metric(label, f'{value:.2%}')
-        elif fmt == 'int':
-            column.metric(label, f'{int(value)}')
-        else:
-            column.metric(label, f'{value:g}' if abs(value) < 1e-3 else f'{value:.4g}')
+    for start in range(0, len(shown), 4):
+        row = shown[start:start + 4]
+        columns = st.columns(len(row))
+        for column, (label, value, fmt) in zip(columns, row):
+            if fmt == 'pct':
+                column.metric(label, f'{value:.2%}')
+            elif fmt == 'int':
+                column.metric(label, f'{int(value)}')
+            else:
+                column.metric(label, f'{value:g}' if abs(value) < 1e-3 else f'{value:.4g}')
 
 
 def _metric_guide(metrics: dict) -> str:
@@ -340,8 +415,6 @@ def render_result(result: dict, key: str) -> None:
     if metrics:
         render_metric_cards(metrics)
         st.caption(_metric_guide(metrics))
-        if len(metrics) > 4:
-            st.caption('更多指标已收进下方「指标明细」。')
 
     figures = result.get('figures', [])
     if figures:
@@ -577,16 +650,33 @@ if st.session_state.get('active_dataset_id') != dataset_id:
     st.session_state['active_dataset_id'] = dataset_id
     if switched_dataset:
         reset_page_state()
-        flash_message = (f"已切换到「{dataset_manager.display_name(meta)}」："
-                         f"上一个数据集的步骤链与结果已清空。")
+        # 入库/重命名已经带了更具体的提示，就不要用通用「已切换」把它盖掉
+        if not flash_message:
+            flash_message = (f"已切换到「{dataset_manager.display_name(meta)}」："
+                             f"上一个数据集的步骤链与结果已清空。")
 
 with st.sidebar:
     if flash_message:
-        st.success(flash_message)
-    if st.button('重置当前流程', use_container_width=True, icon=':material/restart_alt:',
-                 help='清空步骤链、工具参数与上一次结果，回到干净状态；数据集选择保留。'):
-        reset_page_state()
-        st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
+        st.toast(flash_message)
+    has_content = bool(st.session_state.get('steps') or st.session_state.get('manual_result')
+                       or st.session_state.get('agent_result'))
+    if st.session_state.get('confirm_reset'):
+        st.warning('确认清空当前步骤链与结果？数据集选择会保留。')
+        col_yes, col_no = st.columns(2)
+        if col_yes.button('确认重置', key='confirm_reset_yes', use_container_width=True):
+            reset_page_state()
+            st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
+            st.rerun()
+        if col_no.button('取消', key='confirm_reset_no', use_container_width=True):
+            st.session_state.pop('confirm_reset', None)
+            st.rerun()
+    elif st.button('重置当前流程', use_container_width=True, icon=':material/restart_alt:',
+                   help='清空步骤链、工具参数与上一次结果，回到干净状态；数据集选择保留。'):
+        if has_content:
+            st.session_state['confirm_reset'] = True
+        else:
+            reset_page_state()
+            st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
         st.rerun()
     st.divider()
     with st.expander('上传 CSV 数据集'):
@@ -600,13 +690,20 @@ with st.sidebar:
                 st.warning(f'预览失败：{exc}')
             if preview is not None:
                 cols = list(preview.columns)
+                st.dataframe(preview.head(5), hide_index=True)
+                st.caption(f'数据预览：前 5 行，共 {len(preview)} 行 × {len(preview.columns)} 列。')
+                recommended = cols[-1] if cols else ''
                 no_target = '（不设目标列，按聚类处理）'
                 target_pick = st.selectbox(
-                    '目标列', [no_target] + cols, index=len(cols),
-                    help='分类/回归要指定目标列（默认取最后一列）；纯聚类数据没有答案列，选第一项。')
+                    f'目标列（推荐：{recommended}）', [no_target] + cols, index=len(cols),
+                    help=f'分类/回归要指定目标列（默认推荐最后一列「{recommended}」）；纯聚类数据选第一项。')
                 target = '' if target_pick == no_target else target_pick
-                if target == '':
-                    st.caption('不设目标列：导入后按聚类数据集处理，可做标准化、编码、聚类与画图。')
+                inferred = dataset_manager.infer_task_type(preview, target) if target else 'clustering'
+                task_cn = TASK_LABEL.get(inferred, inferred)
+                if target:
+                    st.caption(f'推荐目标列：`{recommended}`（最后一列，可改）；按当前选择推断任务：**{task_cn}**。')
+                else:
+                    st.caption(f'不设目标列：导入后按 **{task_cn}** 处理，可做标准化、编码、聚类与画图。')
                 name = st.text_input('数据集名称', value=Path(upload.name).stem)
                 st.caption('点「入库」后，这份数据才会出现在上方「数据集」下拉里。')
                 if st.button('入库'):
@@ -700,53 +797,16 @@ if mode == '手动流程':
             if spec.tool_id in TOOL_PLAIN:
                 st.caption(f'**什么时候用**：{TOOL_PLAIN[spec.tool_id]}')
             params = {}
+            advanced_params = []
             for param in spec.params:
-                key = f'param_{spec.tool_id}_{param.name}'
-                param_help = f'默认值：{fmt_default(param.default)}；留空或保持默认即按推荐值处理。'
-                if param.type == 'int':
-                    low = int(param.min) if param.min is not None else 1
-                    high = int(param.max) if param.max is not None else 1000
-                    default = int(param.default) if param.default is not None else low
-                    params[param.name] = st.number_input(param.desc or param.name, min_value=low, max_value=high,
-                                                         value=min(max(default, low), high),
-                                                         key=key, help=param_help)
-                elif param.type == 'float':
-                    low_f = float(param.min) if param.min is not None else 0.0
-                    high_f = float(param.max) if param.max is not None else 100.0
-                    default_f = float(param.default) if param.default is not None else low_f
-                    params[param.name] = st.number_input(param.desc or param.name, min_value=low_f, max_value=high_f,
-                                                         value=min(max(default_f, low_f), high_f),
-                                                         key=key, help=param_help)
-                elif param.type == 'bool':
-                    params[param.name] = st.checkbox(param.desc or param.name, value=bool(param.default),
-                                                     key=key, help=param_help)
-                elif param.type == 'choice':
-                    default_index = param.choices.index(param.default) if param.default in param.choices else 0
-                    params[param.name] = st.selectbox(param.desc or param.name, param.choices,
-                                                      index=default_index, key=key,
-                                                      format_func=lambda v: CHOICE_LABELS.get(v, v),
-                                                      help=param_help)
-                elif param.type == 'columns':
-                    target = meta['target_col']
-                    numeric = [c for c in df.columns
-                               if c != target and pd.api.types.is_numeric_dtype(df[c])]
-                    text = [c for c in df.columns
-                            if c != target and not pd.api.types.is_numeric_dtype(df[c])]
-                    if getattr(param, 'kind', 'numeric') == 'text':
-                        candidates, kind_hint = text, '文本列'
-                    elif getattr(param, 'kind', 'numeric') == 'any':
-                        candidates, kind_hint = numeric + text, '全部列'
-                    else:
-                        candidates, kind_hint = numeric, '数值列'
-                    if not candidates:
-                        st.caption(f'当前数据集没有可选的{kind_hint}（已排除目标列 {target}），留空即按默认处理。')
-                    picked_cols = st.multiselect(
-                        param.desc or param.name, candidates, default=None, key=key,
-                        help=f'候选为{kind_hint}；留空表示按工具默认规则自动选择。')
-                    params[param.name] = picked_cols or None
+                if f'{spec.tool_id}.{param.name}' in ADVANCED_PARAMS:
+                    advanced_params.append(param)
                 else:
-                    params[param.name] = st.text_input(
-                        param.desc or param.name, value=str(param.default or ''), key=key, help=param_help)
+                    params[param.name] = _render_param_widget(param, spec, meta, df)
+            if advanced_params:
+                with st.expander('高级参数（一般保持默认即可）', expanded=False):
+                    for param in advanced_params:
+                        params[param.name] = _render_param_widget(param, spec, meta, df)
             if st.button('加入步骤'):
                 st.session_state['steps'].append({'tool_id': spec.tool_id, 'params': params})
                 st.success(f'已加入 {spec.name}（{spec.tool_id}）')
@@ -858,7 +918,19 @@ if mode == '手动流程':
             with st.expander('推荐流程的理由（每一步为什么这么排）', expanded=False):
                 for r in reasons:
                     st.write(f'- {r}')
-        render_result(st.session_state['manual_result'], 'manual')
+        manual_result = st.session_state.get('manual_result')
+        if manual_result and manual_result.get('status') != 'success':
+            error_text = manual_result.get('message', '')
+            missing_steps = _needed_preprocess_steps(df, meta, st.session_state['steps'])
+            if missing_steps and any(k in error_text for k in ('非数值', '文字', '缺失', '空值', 'NaN', '类别编码')):
+                names = ' + '.join(f"{get_spec(s['tool_id']).name}（{s['tool_id']}）" for s in missing_steps)
+                st.warning(f'这份数据还缺预处理：{names}。可以一键补到步骤链最前面并重新执行。')
+                if st.button('自动补齐预处理并重新执行', type='primary', key='auto_fix_preprocess'):
+                    st.session_state['steps'] = missing_steps + st.session_state['steps']
+                    st.session_state['manual_result'] = Pipeline(
+                        dataset_id, st.session_state['steps']).run()
+                    st.rerun()
+        render_result(manual_result, 'manual')
 
     def _snapshot(chain: list[dict]) -> list[dict]:
         """复制一份步骤链存成分支，避免后续改动把已存的方案一起改掉。"""

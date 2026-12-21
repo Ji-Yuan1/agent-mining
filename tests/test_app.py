@@ -142,3 +142,126 @@ def test_natural_language_example_button_runs_in_one_click():
     assert not at.exception
     res = at.session_state['agent_result']
     assert res and res['status'] in ('success', 'need_clarification', 'unsupported')
+
+
+def test_reset_requires_confirmation_when_steps_exist():
+    """有步骤链时「重置当前流程」先二次确认，确认后才清空。"""
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    _open_manual(at)
+    at.session_state['steps'] = [{'tool_id': 'T05', 'params': {}}]
+    at.run()
+    next(b for b in at.button if b.label == '重置当前流程').click()
+    at.run()
+    assert 'confirm_reset' in at.session_state
+    assert at.session_state['confirm_reset'] is True
+    assert [s['tool_id'] for s in at.session_state['steps']] == ['T05']
+    next(b for b in at.button if b.label == '确认重置').click()
+    at.run()
+    assert at.session_state['steps'] == []
+    assert 'confirm_reset' not in at.session_state
+
+
+def test_mode_switch_keeps_steps_and_last_result():
+    """手动 / 自然语言切换不丢步骤链与上一次结果；只有切数据集才清空。"""
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    _open_manual(at)
+    next(b for b in at.button if b.label == '一键生成推荐流程并执行').click()
+    at.run()
+    steps_before = [s['tool_id'] for s in at.session_state['steps']]
+    assert steps_before and at.session_state['manual_result']['status'] == 'success'
+    at.radio[0].set_value('自然语言')
+    at.run()
+    assert [s['tool_id'] for s in at.session_state['steps']] == steps_before
+    assert at.session_state['manual_result']['status'] == 'success'
+    at.radio[0].set_value('手动流程')
+    at.run()
+    assert [s['tool_id'] for s in at.session_state['steps']] == steps_before
+    assert at.session_state['manual_result']['status'] == 'success'
+
+
+def test_upload_csv_shows_preview_and_inferred_task():
+    """上传 CSV 后显示前 5 行预览、推荐目标列与推断出的任务类型。"""
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    csv_text = '年龄,月收入,是否购买\n20,3000,否\n30,5000,是\n40,8000,是\n25,4200,否\n35,6500,是\n28,3900,否\n'
+    at.file_uploader[0].upload('预览样本.csv', csv_text.encode('utf-8'), 'text/csv')
+    at.run()
+    assert not at.exception
+    assert len(at.dataframe) >= 1
+    assert at.dataframe[0].value.shape[0] == 5
+    caps = [item.value for item in at.caption]
+    assert any('推荐目标列' in cap and '是否购买' in cap for cap in caps), caps
+    assert any('分类' in cap for cap in caps), caps
+
+
+def test_dataset_switch_feedback_uses_toast():
+    """切换数据集用 toast 轻提示，不再占用侧栏整行。"""
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    selector = next(item for item in at.selectbox if item.key == 'dataset_label')
+    other = next(option for option in selector.options if option != selector.value)
+    selector.set_value(other)
+    at.run()
+    assert not at.exception
+    assert any('已切换到' in item.value for item in at.toast), [t.value for t in at.toast]
+
+
+def test_manual_advanced_params_are_folded():
+    """手动模式的高级参数收进默认折叠的 expander，常用参数直接显示。"""
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    _open_manual(at)
+    tool_picker = next(item for item in at.selectbox if item.label == '具体工具')
+    tool_picker.set_value('缺失值填充')
+    at.run()
+    labels = [getattr(item, 'label', '') or item.proto.label for item in at.expander]
+    assert any('高级参数' in label for label in labels), labels
+
+
+def test_manual_error_offers_one_click_preprocess_fix():
+    """缺 T01/T04 导致执行报错时，一键补齐预处理并重新执行成功。"""
+    from core import dataset_manager
+
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    csv_text = ('年龄,城市,是否续费\n25,北京,是\n,上海,否\n35,北京,是\n'
+                '28,深圳,否\n45,上海,是\n31,北京,否\n')
+    at.file_uploader[0].upload('预处理测试.csv', csv_text.encode('utf-8'), 'text/csv')
+    at.run()
+    name_box = next(item for item in at.text_input if item.label == '数据集名称')
+    name_box.set_value('临时预处理测试数据')
+    at.run()
+    next(b for b in at.button if b.label == '入库').click()
+    at.run()
+    created = next((item for item in dataset_manager.list_datasets()
+                    if item['source'] == 'upload' and item['name'] == '临时预处理测试数据'), None)
+    created_id = created['dataset_id'] if created else None
+    try:
+        assert created_id and created_id.startswith('u_')
+        assert any('已入库并切换到' in item.value for item in at.toast)
+        _open_manual(at)
+        at.session_state['steps'] = [
+            {'tool_id': 'T05', 'params': {}}, {'tool_id': 'T08', 'params': {}},
+            {'tool_id': 'T13', 'params': {}}]
+        at.run()
+        next(b for b in at.button if b.label == '执行流程').click()
+        at.run()
+        assert at.session_state['manual_result']['status'] == 'error'
+        next(b for b in at.button if b.label == '自动补齐预处理并重新执行').click()
+        at.run()
+        ids = [step['tool_id'] for step in at.session_state['steps']]
+        assert ids[:2] == ['T01', 'T04'], ids
+        assert at.session_state['manual_result']['status'] == 'success'
+    finally:
+        if created_id:
+            dataset_manager.delete_dataset(created_id)
+
+
+def test_responsive_layout_and_sidebar_rules_present():
+    """小屏侧栏默认收起、窄屏并排列上下堆叠的规则保留在页面配置与样式中。"""
+    source = APP.read_text(encoding='utf-8')
+    assert "initial_sidebar_state='auto'" in source
+    assert '@media (max-width: 900px)' in source
+    assert '[data-testid="stColumn"]' in source

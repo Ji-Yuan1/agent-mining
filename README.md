@@ -19,11 +19,11 @@
 ```powershell
 python -m pip install -r requirements.txt
 python -m streamlit run app.py      # 启动界面
-python -m pytest -q                 # 120 项单元测试与界面冒烟
+python -m pytest -q                 # 131 项单元测试与界面冒烟
 python examples\run_tool.py         # 单工具调用示例
 ```
 
-界面三步上手：① 左侧选数据集（或上传 CSV）→ ② 选模式：不熟悉就选「自然语言」说一句话，熟悉后用「手动流程」自己编排（可点「一键填入推荐流程」）→ ③ 执行并在下方看指标、图表与解释。
+界面三步上手：① 左侧选数据集（或上传 CSV，会先预览前 5 行并推荐目标列）→ ② 顶部选模式：默认「自然语言」说一句话自动完成，熟悉后用「手动流程」自己编排（空状态可一键生成推荐流程并执行，高级参数默认折叠）→ ③ 执行并在下方看解释、指标、图表与导出结果。
 
 ## 三、目录结构
 
@@ -96,7 +96,7 @@ agent-mining/
 改完代码按下面顺序离线验证（脚本生成的记录写入 `outputs/`，该目录不入库，可随时重跑）：
 
 ```powershell
-python -m pytest -q                    # 120 项单元测试与界面冒烟
+python -m pytest -q                    # 131 项单元测试与界面冒烟
 python scripts\smoke_check.py           # 注册表与数据链路冒烟
 python scripts\audit_tools.py           # 30 个工具 52 项契约与数值审计
 python scripts\verify_cases.py          # 8 条端到端验证用例
