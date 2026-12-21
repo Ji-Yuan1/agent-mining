@@ -215,7 +215,7 @@ st.markdown("""
 [data-testid="stAppViewContainer"] {
     background: linear-gradient(180deg, #F4F7FC 0%, #F6F8FC 520px);}
 [data-testid="stMain"] {background: transparent;}
-[data-testid="stMainBlockContainer"] {max-width: 1120px; padding-top: 1.1rem; padding-bottom: 3rem;}
+[data-testid="stMainBlockContainer"] {max-width: 1120px; padding-top: 4.5rem; padding-bottom: 3rem;}
 
 /* 统一卡片：Hero、自然语言输入区、手动两栏、上传面板都是同一套白底卡片 */
 .st-key-hero, .st-key-nl_composer, .st-key-manual_tools_panel, .st-key-manual_steps_panel,
