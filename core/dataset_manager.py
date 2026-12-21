@@ -122,7 +122,9 @@ def infer_task_type(df: pd.DataFrame, target_col: str | None) -> str:
     if not pd.api.types.is_numeric_dtype(series):
         return 'classification'
     unique = series.nunique(dropna=True)
-    if pd.api.types.is_integer_dtype(series) and unique <= 30:
+    # 数值目标以 20 个不同取值为界：与工具层 is_continuous_target 保持同一口径，
+    # 避免出现「数据集判成分类、分类工具却按 >20 校验拒绝」的自相矛盾
+    if pd.api.types.is_integer_dtype(series) and unique <= 20:
         return 'classification'
     # 0.0/1.0 这类浮点标签本质是类别（CSV 里带小数点很常见），
     # 取值很少且都是整数时按分类处理，否则会被误判成回归、推荐出回归流程

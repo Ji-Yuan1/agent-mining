@@ -160,9 +160,15 @@ def _readable_error(exc: Exception) -> str:
     if 'Unknown label type' in text:
         return ('数据集的目标列是连续数值（如房价、评分），没有类别标签，无法训练分类器；'
                 '请改用聚类分组或画图工具，或上传带类别标签的数据')
+    if 'Input X contains NaN' in text:
+        return ('特征数据里仍有缺失值，模型无法处理 NaN；请把「缺失值填充 T01」'
+                '排在「训练测试划分 T05」或模型之前，否则划分后再填不会作用于训练集和测试集')
     if 'Input y contains NaN' in text or 'Input contains NaN' in text:
-        return ('目标列（标签）里有空值，训练测试划分与模型都无法处理；'
+        return ('目标列（标签）或特征里有空值，训练测试划分与模型都无法处理；'
                 '请先执行「缺失值填充 T01」再训练')
+    if 'n_neighbors' in text and 'n_samples_fit' in text:
+        return ('训练集样本太少，K 近邻的邻居数（n_neighbors）不能超过训练集样本数；'
+                '请调小邻居数或增加样本')
     if 'Cannot extract more clusters than samples' in text:
         return '簇数不能超过样本数：把簇数调小，或换样本更多的数据'
     if 'Number of labels is' in text and 'n_samples' in text:

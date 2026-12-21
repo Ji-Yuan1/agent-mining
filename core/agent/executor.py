@@ -258,14 +258,51 @@ def _looks_like_full_flow(text: str, parsed: dict) -> bool:
     return any(cue in (text or '') for cue in _FULL_FLOW_CUES)
 
 
-def preview_plan(text: str, dataset_id: str) -> dict:
-    """本地规则预演：只解析并生成步骤链，不执行、不联网，供运行前确认。"""
+def _resolve_dataset(parsed: dict, text: str, dataset_id: str | None
+                     ) -> tuple[str | None, dict | None, list[dict], str | None]:
+    """按与 run_task 相同的规则确定数据集，返回 (编号, 元信息, 候选, 追问)。
+
+    预演与实际运行共用这一层，避免「预演显示不支持、真跑却成功」这类前后不一致。
+    """
+    candidates: list[dict] = []
+    if dataset_id is None:
+        candidates = selector.score_datasets(parsed)
+        # 语句里直接点名了某个已入库数据集（例如上传后起的中文名）时优先采用，避免多余的追问
+        named = _dataset_by_name(text)
+        if named:
+            dataset_id = named
+            hit_meta = dataset_manager.find_dataset(named)
+            if hit_meta:
+                candidates = [{'dataset_id': named, 'name': hit_meta['name'],
+                               'task_type': hit_meta['task_type'], 'score': 10.0,
+                               'reasons': ['语句里点名了这个数据集']}] + [
+                                  c for c in candidates if c['dataset_id'] != named]
+        elif not candidates or candidates[0]['score'] < 6:
+            # 只有任务类型一致（≤3.5 分）不足以认定数据集，宁可反问也不猜
+            return None, None, candidates, '请指明要分析的数据集，可使用内置数据集或先上传 CSV。'
+        else:
+            dataset_id = candidates[0]['dataset_id']
+    try:
+        _, meta = dataset_manager.get_dataset(dataset_id)
+    except (KeyError, FileNotFoundError) as exc:
+        return None, None, candidates, f'数据集不可用：{exc}'
+    return dataset_id, meta, candidates, None
+
+
+def preview_plan(text: str, dataset_id: str | None = None) -> dict:
+    """本地规则预演：只解析并生成步骤链，不执行、不联网，供运行前确认。
+
+    dataset_id 为空时按与 run_task 相同的数据集识别逻辑选数据；只有界面勾选
+    「强制使用左侧选中的数据集」时才传入固定 dataset_id。
+    """
     parsed = intent_parser.parse(text or '')
-    meta = dataset_manager.find_dataset(dataset_id)
-    if meta is None:
-        return {'supported': False, 'reason': '当前数据集不可用'}
+    if _looks_like_full_flow(text or '', parsed):
+        parsed = {**parsed, 'task_type': 'full'}
     if parsed['task_type'] == 'unknown':
         return {'supported': False, 'reason': '没有识别到可执行的任务动作'}
+    dataset_id, meta, _, question = _resolve_dataset(parsed, text, dataset_id)
+    if question or meta is None:
+        return {'supported': False, 'reason': question or '当前数据集不可用'}
     parsed = _align_task_with_dataset(parsed, meta)
     plan = selector.build_plan(parsed, meta)
     if not plan.get('supported'):
@@ -349,33 +386,14 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
         return {**base, 'status': 'need_clarification', 'question': hint}
 
     # 侧栏勾选「强制使用」时直接用指定数据集，不做候选检索与打分
-    candidates: list[dict] = []
-    if dataset_id is None:
-        candidates = selector.score_datasets(parsed)
-        # 语句里直接点名了某个已入库数据集（例如上传后起的中文名）时优先采用，避免多余的追问
-        named = _dataset_by_name(text)
-        if named:
-            dataset_id = named
-            hit_meta = dataset_manager.find_dataset(named)
-            if hit_meta:
-                candidates = [{'dataset_id': named, 'name': hit_meta['name'],
-                               'task_type': hit_meta['task_type'], 'score': 10.0,
-                               'reasons': ['语句里点名了这个数据集']}] + [
-                                  c for c in candidates if c['dataset_id'] != named]
-        elif not candidates or candidates[0]['score'] < 6:
-            # 只有任务类型一致（≤3.5 分）不足以认定数据集，宁可反问也不猜
-            report('需要补充信息', 1.0, '还没有确定要分析的数据集')
-            return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
-                    'question': '请指明要分析的数据集，可使用内置数据集或先上传 CSV。'}
+    dataset_id, meta, candidates, question = _resolve_dataset(parsed, text, dataset_id)
+    if question or meta is None:
+        if question and question.startswith('数据集不可用'):
+            report('需要补充信息', 1.0, question)
         else:
-            dataset_id = candidates[0]['dataset_id']
-
-    try:
-        _, meta = dataset_manager.get_dataset(dataset_id)
-    except (KeyError, FileNotFoundError) as exc:
-        report('需要补充信息', 1.0, f'数据集不可用：{exc}')
+            report('需要补充信息', 1.0, '还没有确定要分析的数据集')
         return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
-                'question': f'数据集不可用：{exc}'}
+                'question': question or '请指明要分析的数据集，可使用内置数据集或先上传 CSV。'}
 
     # 数据集定下来后：先把连续目标上的通用「预测」对齐成回归，再回填数据集名称到描述里
     parsed = _align_task_with_dataset(parsed, meta)
@@ -469,6 +487,8 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
     return {
         **base,
         'status': result['status'],
+        # 顶层带出失败原因，界面错误分支与历史摘要不必再层层翻 result['result']
+        'message': result.get('message', ''),
         'dataset': meta,
         'candidates': candidates[:5],
         'plan': plan,
