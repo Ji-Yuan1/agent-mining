@@ -49,8 +49,22 @@ def _fit_predict(ctx: dict, model, name: str) -> dict:
                        Param('metric', 'choice', 'minkowski', '距离度量', ['minkowski', 'euclidean', 'manhattan'])],
                outputs=['prediction'], task_types=['classification'], priority='P0'))
 def knn(ctx: dict, n_neighbors: int = 5, metric: str = 'minkowski') -> dict:
-    """T07 K 近邻：取最近的 n_neighbors 个训练样本投票决定类别。"""
-    return _fit_predict(ctx, KNeighborsClassifier(n_neighbors=n_neighbors, metric=metric), 'K 近邻')
+    """T07 K 近邻：取最近的 n_neighbors 个训练样本投票决定类别。
+
+    小样本时邻居数自动压到训练集条数，避免 sklearn 抛底层英文异常。
+    """
+    requested = int(n_neighbors)
+    train = ctx.get('train')
+    if train is not None and len(train) > 0 and requested > len(train):
+        actual = len(train)
+        out = _fit_predict(ctx, KNeighborsClassifier(n_neighbors=actual, metric=metric), 'K 近邻')
+        out.setdefault('metrics', {})['n_neighbors'] = actual
+        out['message'] = out['message'] + (
+            f'（训练集只有 {len(train)} 条，邻居数已从 {requested} 自动调为 {actual}）')
+        return out
+    out = _fit_predict(ctx, KNeighborsClassifier(n_neighbors=requested, metric=metric), 'K 近邻')
+    out.setdefault('metrics', {})['n_neighbors'] = requested
+    return out
 
 
 @tool(ToolSpec('T08', '朴素贝叶斯', 'classify', '基于高斯假设的贝叶斯分类，适合中小规模特征',

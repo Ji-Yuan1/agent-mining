@@ -127,10 +127,30 @@ def parse(text: str) -> dict:
             if len(longest) > len(algorithm_term):
                 algorithm, algorithm_term = tool_id, longest
 
-    # 算法名里可能带着任务词：「逻辑回归」含「回归」、「随机森林回归」含「随机森林」。
-    # 先把命中的算法名遮掉再判任务类型，否则「用逻辑回归给 F1」会被算法名里的「回归」带成回归任务，
-    # 明明是分类器却被判成回归，接着因为数据集是分类数据而整体报「不支持」。
+    # 任务词判定前先遮掉数据集名称：像「员工离职预测」「学生成绩是否通过」这类名称里
+    # 自带「预测」「是否」，不遮掉会把「画热力图」「做回归」带偏成分类任务。
+    # 算法名同理：「逻辑回归」含「回归」、「随机森林回归」含「随机森林」。
     masked = lowered
+    task_vocab = {term for terms in TASK_TERMS.values() for term in terms}
+    mask_terms = set()
+    for item in dataset_hits:
+        for term in item['terms']:
+            term_low = term.lower()
+            # 内置同义词里像「房价」「数字识别」本身就可能是任务词，不遮；
+            # 其余专属名称（糖尿病、鸢尾花、breast_cancer…）可以安全遮掉。
+            if term_low not in task_vocab and not any(v in term_low for v in task_vocab if len(v) >= 2):
+                mask_terms.add(term_low)
+    try:
+        from .. import dataset_manager
+        for item in dataset_manager.list_datasets():
+            name = (item.get('name') or '').strip().lower().replace('（', '(').replace('）', ')')
+            if len(name) >= 2 and name in lowered:
+                mask_terms.add(name)
+    except Exception:
+        pass  # 数据集注册表不可用时只按内置词典遮词，不影响解析
+    for term in sorted(mask_terms, key=len, reverse=True):
+        if term:
+            masked = masked.replace(term, '□' * len(term))
     if algorithm_term:
         masked = masked.replace(algorithm_term, '□' * len(algorithm_term))
 

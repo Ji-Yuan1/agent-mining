@@ -131,17 +131,44 @@ def cluster_plot(ctx: dict, x: str = '', y: str = '', label_col: str = 'cluster'
     elif 'PC1' in cols and 'PC2' in cols:
         x_col, y_col = 'PC1', 'PC2'
     else:
-        x_col, y_col = cols[0], cols[1]
+        if x:
+            x_col = x
+            rest = [c for c in cols if c != x_col]
+            if not rest:
+                raise ValueError('聚类结果图至少需要两个数值特征；当前只有一个数值列，'
+                                 '请改用直方图/箱线图查看分布，或补充特征后再聚类')
+            y_col = rest[0]
+        elif y:
+            y_col = y
+            rest = [c for c in cols if c != y_col]
+            if not rest:
+                raise ValueError('聚类结果图至少需要两个数值特征；当前只有一个数值列，'
+                                 '请改用直方图/箱线图查看分布，或补充特征后再聚类')
+            x_col = rest[0]
+        else:
+            if len(cols) < 2:
+                raise ValueError('聚类结果图至少需要两个数值特征；当前只有一个数值列，'
+                                 '请改用直方图/箱线图查看分布，或补充特征后再聚类')
+            x_col, y_col = cols[0], cols[1]
     fig, ax = figure_axes((6.2, 4.4))
     for name, group in df.groupby(label_col):
-        ax.scatter(group[x_col], group[y_col], s=18, alpha=0.75, label=f'簇 {name}')
+        shown_name = '噪声' if name == -1 else f'簇 {name}'
+        ax.scatter(group[x_col], group[y_col], s=18, alpha=0.75, label=shown_name)
     ax.set_xlabel(x_col)
     ax.set_ylabel(y_col)
     ax.set_title('聚类结果分布')
     ax.legend(fontsize=8)
     path = save_figure(fig, 'T23_cluster')
-    return result(figure=path, metrics={'clusters': int(df[label_col].nunique()), 'x': x_col, 'y': y_col},
-                  message=f'已把 {df[label_col].nunique()} 个簇画在 {x_col} 与 {y_col} 平面上')
+    unique_labels = pd.unique(df[label_col])
+    n_valid = int(sum(1 for value in unique_labels if value != -1))
+    n_noise = int((df[label_col] == -1).sum())
+    metrics = {'clusters': n_valid, 'x': x_col, 'y': y_col}
+    if n_noise:
+        metrics['noise'] = n_noise
+    msg = f'已把 {n_valid} 个簇画在 {x_col} 与 {y_col} 平面上'
+    if n_noise:
+        msg += f'（另有 {n_noise} 个噪声点单独标为「噪声」）'
+    return result(figure=path, metrics=metrics, message=msg)
 
 
 @tool(ToolSpec('T24', '混淆矩阵图', 'visualize', '把分类结果的混淆矩阵画成图',

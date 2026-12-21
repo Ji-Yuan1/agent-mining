@@ -96,21 +96,34 @@ def silhouette(ctx: dict, metric: str = 'euclidean') -> dict:
     target = ctx.get('target')
     label = ctx.get('label_col')
     cols = [c for c in feature_columns(df, target) if c != label]
-    matrix = df[cols].to_numpy()
-    unique = pd.unique(labels)
-    if len(unique) < 2:
-        raise ValueError('至少需要两个簇才能计算轮廓系数')
-    score = float(silhouette_score(matrix, labels, metric=metric))
+    noise_mask = labels == -1
+    valid = ~noise_mask
+    valid_labels = labels[valid]
+    valid_unique = pd.unique(valid_labels)
+    if len(valid_unique) < 2:
+        noise_n = int(noise_mask.sum())
+        raise ValueError(
+            '有效簇不足两个，无法计算轮廓系数'
+            + (f'（另有 {noise_n} 个噪声点不计入簇）' if noise_n else '')
+            + '；请调整邻域半径/最小样本数，或改用 K 均值/层次聚类')
+    matrix = df.loc[valid, cols].to_numpy()
+    score = float(silhouette_score(matrix, valid_labels, metric=metric))
+    # 轮廓系数只在真实簇之间计算：密度聚类的噪声点 -1 不是簇，不能混进来当第三个簇
     per_cluster = {}
-    for value in unique:
+    for value in valid_unique:
         mask = labels == value
         per_cluster[int(value)] = int(mask.sum())
+    noise_n = int(noise_mask.sum())
     if score >= 0.5:
         judge = '高于 0.5，簇结构清晰'
     elif score >= 0.35:
         judge = '处于 0.35~0.5 之间，簇结构中等，可换簇数或先标准化再试'
     else:
         judge = '低于 0.35，簇间重叠较多，建议调整簇数或换算法'
+    noise_note = f'（已排除 {noise_n} 个噪声点，不参与计算）' if noise_n else ''
+    metrics = {'silhouette': round(score, 4), 'metric': metric}
+    if noise_n:
+        metrics['noise'] = noise_n
     return result(data=pd.DataFrame({'簇': list(per_cluster.keys()), '样本数': list(per_cluster.values())}),
-                  metrics={'silhouette': round(score, 4), 'metric': metric},
-                  message=f'轮廓系数为 {score:.3f}，{judge}')
+                  metrics=metrics,
+                  message=f'轮廓系数为 {score:.3f}{noise_note}，{judge}')

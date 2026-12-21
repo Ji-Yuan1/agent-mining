@@ -25,7 +25,7 @@ def _fit_predict(ctx: dict, model, name: str) -> dict:
         raise KeyError('train/test')
     if not target or target not in train.columns:
         raise ValueError('数据未指定目标列，无法训练回归模型')
-    ensure_numeric_target(train[target], str(target), '回归模型')
+    ensure_numeric_target(train[target], str(target), '回归模型', task_type=ctx.get('task_type'))
     features = feature_columns(train, target)
     model.fit(train[features], train[target])
     pred = model.predict(test[features])
@@ -76,7 +76,8 @@ def regression_metrics(ctx: dict) -> dict:
     y_true = ctx.get('y_true')
     if pred is None or y_true is None:
         raise KeyError('pred/y_true')
-    ensure_numeric_target(pd.Series(y_true), str(ctx.get('target') or '目标列'), '回归指标')
+    ensure_numeric_target(pd.Series(y_true), str(ctx.get('target') or '目标列'), '回归指标',
+                          task_type=ctx.get('task_type'))
     mae = float(mean_absolute_error(y_true, pred))
     mse = float(mean_squared_error(y_true, pred))
     metrics = {

@@ -144,8 +144,8 @@ class Pipeline:
         if column_problems:
             return {'status': 'error', 'message': '；'.join(column_problems),
                     'trace': [], 'metrics': {}, 'figures': []}
-        # 步骤间共享上下文：data/target 由数据集初始化，后续步骤把 train/test、pred/labels 等写进来
-        ctx = {'data': df, 'target': meta['target_col']}
+        # 步骤间共享上下文：data/target/task_type 由数据集初始化，后续步骤把 train/test、pred/labels 等写进来
+        ctx = {'data': df, 'target': meta['target_col'], 'task_type': meta.get('task_type')}
         trace: list[dict] = []
         figures: list[str] = []
         metrics: dict = {}

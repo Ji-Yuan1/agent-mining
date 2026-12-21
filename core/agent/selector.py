@@ -4,6 +4,7 @@ from __future__ import annotations
 import pandas as pd
 
 from .. import dataset_manager
+from ..tools.common import CONTINUOUS_UNIQUE_THRESHOLD, is_continuous_target
 
 DISTANCE_TOOLS = {'T07', 'T11', 'T12'}
 
@@ -158,26 +159,35 @@ def build_plan(intent: dict, meta: dict) -> dict:
         return {'steps': steps, 'reasons': reasons, 'supported': True}
 
     # 目标类型前置校验放在最前：任务与数据不匹配时直接给替代建议，不白排预处理步骤
+    if task in ('classification', 'regression') and not meta.get('target_col'):
+        action = '分类' if task == 'classification' else '回归'
+        return {'steps': [], 'reasons': [
+            f'数据集「{meta.get("name")}」没有设置目标列（按聚类数据管理），'
+            f'不知道要预测什么，无法做{action}任务。可以改用「聚类分组」或「画图看数据」；'
+            f'确实要做{action}，请在重新上传数据时指定目标列'],
+            'supported': False}
     if task == 'regression' and meta.get('task_type') == 'classification':
         return {'steps': [], 'reasons': [
             f'数据集「{meta.get("name")}」的目标列「{meta.get("target_col")}」是离散类别，'
             '不适合预测连续数值。可以改用「分类」任务；确实要做回归，请换成目标列为连续数值的数据'],
             'supported': False}
     if task == 'classification':
-        # 分类需要离散类别标签，目标列是连续数值（如房价）时直接说明并给替代建议，
-        # 而不是让分类器在执行阶段抛底层异常
+        # 分类需要离散类别标签，目标列是连续数值（含整数型连续值，如 1000~1300 的房价）时
+        # 直接说明并给替代建议，而不是让分类器在执行阶段抛底层异常
         target = meta.get('target_col')
         try:
             target_series = dataset_manager.get_dataset(meta['dataset_id'])[0][target]
-            continuous = (pd.api.types.is_float_dtype(target_series)
-                          and target_series.nunique(dropna=True) > 20)
+            continuous = is_continuous_target(target_series)
         except Exception:
             continuous = False
         if continuous:
+            unique = int(target_series.nunique(dropna=True))
             return {'steps': [], 'reasons': [
-                f'数据集「{meta.get("name")}」的目标列「{target}」是连续数值（如房价、评分），'
+                f'数据集「{meta.get("name")}」的目标列「{target}」是连续数值'
+                f'（{unique} 个不同取值，判定阈值 >{CONTINUOUS_UNIQUE_THRESHOLD}），'
                 '没有类别标签，无法直接做分类任务。可以改用「聚类分组」让数据自动分组，'
-                '或用「画图看数据」先分析分布；如果确实需要分类，请先把目标列分成几个档（如 低/中/高）再上传'],
+                '或用「画图看数据」先分析分布；如果确实需要分类，请先把目标列分成几个档'
+                '（如 低/中/高）或换成类别标签后再上传'],
                 'supported': False}
 
     text_cols, missing_total = probe(meta)

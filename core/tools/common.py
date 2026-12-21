@@ -44,12 +44,21 @@ def ensure_discrete_target(series: pd.Series, target_name: str, tool_label: str)
         )
 
 
-def ensure_numeric_target(series: pd.Series, target_name: str, tool_label: str) -> None:
-    """回归类工具的前置校验：文字类别目标改去分类，而不是让人去做特征编码。"""
+def ensure_numeric_target(series: pd.Series, target_name: str, tool_label: str,
+                          task_type: str | None = None) -> None:
+    """回归类工具的前置校验：文字目标或系统判定的分类目标改去分类，绝不静默算回归指标。"""
     if not pd.api.types.is_numeric_dtype(series):
         raise ValueError(
             f'目标列「{target_name}」是文字类别，{tool_label}只能预测连续数值；'
             '要预测类别请改用「分类」模型（T07~T12）'
+        )
+    # 数据集本身被识别为分类任务（离散数值标签，如 0/1/2 或 0.0/1.0）时，不允许套回归；
+    # 用户上传时手动把任务类型覆盖为 regression 的则尊重其选择。
+    if task_type == 'classification':
+        unique = int(series.nunique(dropna=True))
+        raise ValueError(
+            f'目标列「{target_name}」是离散类别（{unique} 个取值），{tool_label}只能预测连续数值；'
+            '这是分类任务，请改用分类模型（T07~T12）；如确实要做回归，请重新上传并把任务类型设为「回归」'
         )
 
 

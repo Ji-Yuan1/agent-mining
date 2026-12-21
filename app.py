@@ -87,9 +87,10 @@ def _set_query_state(key: str, value: str) -> None:
 
 
 def _has_work_content() -> bool:
-    """当前是否有会被数据集切换清空的步骤/结果/草稿。"""
+    """当前是否有会被数据集切换清空的步骤/结果/文字草稿。"""
     return bool(st.session_state.get('steps') or st.session_state.get('manual_result')
-                or st.session_state.get('agent_result'))
+                or st.session_state.get('agent_result')
+                or (st.session_state.get('nl_text') or '').strip())
 
 
 def _dismiss_guide_cb() -> None:
@@ -779,7 +780,12 @@ def _needed_preprocess_steps(df: pd.DataFrame, meta: dict, steps: list[dict]) ->
     model_ids = {'T07', 'T08', 'T09', 'T10', 'T11', 'T12', 'T15', 'T16', 'T17', 'T25', 'T26', 'T27'}
     ids = [step['tool_id'] for step in steps]
     first_model = next((i for i, tool_id in enumerate(ids) if tool_id in model_ids), len(ids))
-    before_model = ids[:first_model]
+    # 预处理必须排在模型 AND 训练测试划分 T05 之前：先划分再填空/编码，填补不会作用于已切出的
+    # 训练集/测试集，模型仍会看到 NaN；只检查「模型之前」会漏掉 T05→T01→T08 这种错序
+    cut = first_model
+    if 'T05' in ids:
+        cut = min(cut, ids.index('T05'))
+    before_model = ids[:cut]
     missing: list[dict] = []
     if df[features].isna().any().any() and 'T01' not in before_model:
         missing.append({'tool_id': 'T01', 'params': {'method': 'mean'}})
@@ -855,6 +861,8 @@ def reset_page_state() -> None:
     st.session_state['manual_result'] = None
     st.session_state['agent_result'] = None
     st.session_state['plan_reasons'] = None
+    st.session_state['nl_text'] = ''
+    st.session_state['last_nl_text'] = ''
     st.session_state['confirm_clear_steps'] = False
     st.session_state['editing_step'] = None
     st.session_state['undo_action'] = None
@@ -862,7 +870,7 @@ def reset_page_state() -> None:
                 if k.startswith('param_') or k.startswith('branch_') or k.startswith('edit_')
                 or k in ('example_pick', 'example_pill', 'reset_example_pill', 'pending_nl_run',
                          'pending_mode', 'confirm_reset', 'compare_result', 'cmp_dataset',
-                         'pending_switch_label', 'confirm_switch_dataset')]:
+                         'pending_switch_label', 'confirm_switch_dataset', 'switch_approved')]:
         st.session_state.pop(key, None)
 
 
@@ -1535,9 +1543,13 @@ if not items:
 def label_of(record: dict) -> str:
     """数据集下拉项的显示文本：前缀标出来源分组，入库后自动切换时复用同一格式。"""
     source = '内置' if record['source'] == 'builtin' else '上传'
+    suffix = ''
+    if record['source'] != 'builtin':
+        # 同名、同任务类型、同行列数的两份上传数据若不带编号，下拉标签会完全一样并互相覆盖
+        suffix = f" · {str(record.get('dataset_id', ''))[-6:]}"
     return (f"[{source}] {dataset_manager.display_name(record)}"
             f"（{TASK_LABEL.get(record['task_type'], record['task_type'])}，"
-            f"{record['n_samples']} 行 × {record['n_features']} 特征）")
+            f"{record['n_samples']} 行 × {record['n_features']} 特征）{suffix}")
 
 
 labels = {label_of(item): item for item in items}
@@ -1650,12 +1662,36 @@ except Exception:
 # 入库后的自动切换与提示：必须在 selectbox 实例化之前写入 widget 状态，
 # 否则 Streamlit 会抛 "cannot be set after the widget is instantiated"
 pending_label = st.session_state.pop('pending_dataset_label', None)
+_switch_approved = st.session_state.pop('switch_approved', False)
 if st.session_state.pop('reset_dataset_label', False):
     # 删除数据集后旧的下拉值已失效，必须在 selectbox 实例化之前清掉
     st.session_state.pop('dataset_label', None)
+if st.session_state.pop('reset_manage_pick', False):
+    st.session_state.pop('manage_pick', None)
+_switch_pending_flash = None
 if pending_label and pending_label in labels:
-    st.session_state['dataset_label'] = pending_label
+    _target_item = labels[pending_label]
+    _active_id = st.session_state.get('active_dataset_id')
+    # 上传入库、重命名、恢复历史等自动切换和手动下拉走同一套保护：有流程/结果/草稿且
+    # 目标不是当前数据集时，必须先确认，不能绕过确认直接清空
+    _needs_switch_confirm = bool(
+        not _switch_approved and _active_id
+        and _target_item['dataset_id'] != _active_id and _has_work_content())
+    if _needs_switch_confirm:
+        st.session_state['pending_switch_label'] = pending_label
+        st.session_state['confirm_switch_dataset'] = True
+        if st.session_state.get('pending_restore'):
+            st.session_state['pending_restore_after_switch'] = st.session_state.pop('pending_restore')
+        _switch_pending_flash = (
+            f"「{dataset_manager.display_name(_target_item)}」已准备好；"
+            "确认切换后会清空当前流程、结果与文字草稿。")
+    else:
+        st.session_state['dataset_label'] = pending_label
+        if st.session_state.get('pending_restore_after_switch'):
+            st.session_state['pending_restore'] = st.session_state.pop('pending_restore_after_switch')
 flash_message = st.session_state.pop('flash_message', None)
+if _switch_pending_flash:
+    flash_message = _switch_pending_flash
 
 # 上传面板放在主区，预览表格才有足够宽度；侧栏只保留入口按钮
 if st.session_state.get('show_upload_panel'):
@@ -1778,10 +1814,12 @@ with st.sidebar:
                     st.warning(f'重命名失败：{exc}')
                 else:
                     updated = {**record, 'name': new_name.strip()}
-                    st.session_state['pending_dataset_label'] = label_of(updated)
+                    st.session_state['reset_manage_pick'] = True
+                    if updated['dataset_id'] == dataset_id:
+                        st.session_state['pending_dataset_label'] = label_of(updated)
+                        st.session_state['manual_result'] = None
+                        st.session_state['agent_result'] = None
                     st.session_state['flash_message'] = f'已重命名为：{new_name.strip()}'
-                    st.session_state['manual_result'] = None
-                    st.session_state['agent_result'] = None
                     st.rerun()
             if record['dataset_id'] == dataset_id:
                 st.warning('这份数据正在使用中：删除后会自动切到下拉列表里的第一份数据，并清空当前流程与结果。')
@@ -1791,10 +1829,14 @@ with st.sidebar:
             confirm = st.checkbox('我确认删除这份数据（连同对应 CSV 文件）',
                                   key=f"confirm_del_{record['dataset_id']}")
             if col_d.button('删除', disabled=not confirm):
+                _deleting_current = record['dataset_id'] == dataset_id
                 if dataset_manager.delete_dataset(record['dataset_id']):
-                    st.session_state['reset_dataset_label'] = True
-                    st.session_state['manual_result'] = None
-                    st.session_state['agent_result'] = None
+                    st.session_state['reset_manage_pick'] = True
+                    if _deleting_current:
+                        # 只有删的是正在用的数据集才需要回落到第一份并清空流程与结果
+                        st.session_state['reset_dataset_label'] = True
+                        st.session_state['manual_result'] = None
+                        st.session_state['agent_result'] = None
                     st.session_state['flash_message'] = f"已删除：{dataset_manager.display_name(record)}"
                     st.rerun()
     st.caption('当前数据集概况')
@@ -1874,6 +1916,7 @@ if st.session_state.get('confirm_switch_dataset'):
                 "需要保留的话，先取消并在「流程文件」里下载 JSON。")
             _c_yes, _c_no = st.columns(2)
             if _c_yes.button('确认切换', key='confirm_switch_yes', use_container_width=True, type='primary'):
+                st.session_state['switch_approved'] = True
                 st.session_state['pending_dataset_label'] = _target_lbl
                 st.session_state['flash_message'] = (
                     f"已切换到「{dataset_manager.display_name(_target_meta)}」："
@@ -1884,6 +1927,7 @@ if st.session_state.get('confirm_switch_dataset'):
             if _c_no.button('取消切换', key='confirm_switch_no', use_container_width=True):
                 st.session_state.pop('confirm_switch_dataset', None)
                 st.session_state.pop('pending_switch_label', None)
+                st.session_state.pop('pending_restore_after_switch', None)
                 st.rerun()
     else:
         st.session_state.pop('confirm_switch_dataset', None)
@@ -2266,14 +2310,17 @@ else:
             _clear_col.button('清空并重写', key='clear_nl_btn', use_container_width=True,
                               on_click=_clear_nl_cb, help='清空输入框与当前结果，并把光标放回输入框。')
         if text.strip():
-            _preview = executor.preview_plan(text, dataset_id)
+            # 预演与实际运行同口径：默认按句子里点名的数据集识别；勾选「强制使用」才锁左侧数据集
+            _preview = executor.preview_plan(
+                text, dataset_id if st.session_state.get('force_dataset', False) else None)
             if _preview.get('supported'):
+                _preview_ds = html_lib.escape(_preview.get('dataset_name', ''))
                 _preview_names = html_lib.escape(_preview.get('step_names', ''))
                 _preview_task = html_lib.escape(_preview.get('task_cn', ''))
                 _preview_sec = _preview.get('estimated_seconds')
                 st.markdown(
                     f'<div class="preview-strip"><strong>预演</strong>：'
-                    f'{_preview_task} · {_preview_names} · 约 {_preview_sec} 秒</div>',
+                    f'{_preview_ds} · {_preview_task} · {_preview_names} · 约 {_preview_sec} 秒</div>',
                     unsafe_allow_html=True)
             else:
                 st.caption(f"预演：{_preview.get('reason', '无法映射到工具')}")
@@ -2343,7 +2390,7 @@ else:
                         '自然语言', result_now,
                         steps=(result_now.get('plan') or {}).get('steps') or [],
                         text=text, elapsed=elapsed_now)
-                    _ok_now = bool(result_now.get('result'))
+                    _ok_now = result_now.get('status') == 'success' and bool(result_now.get('result'))
                     if _ok_now:
                         st.session_state['guide_dismissed'] = True
                     _nl_status.update(
@@ -2376,7 +2423,7 @@ else:
         elif result['status'] == 'unsupported':
             st.info(result.get('question', '当前不支持该任务'), icon=':material/info:')
             st.caption('可以换一种任务说法，或改用顶部「手动流程」自己挑选工具。')
-        elif result.get('result'):
+        elif result.get('status') == 'success' and result.get('result'):
             st.success(f"**执行完成**：{_result_headline(result['result'].get('metrics', {}))}",
                        icon=':material/task_alt:')
             _res_steps = (result.get('plan') or {}).get('steps') or []
@@ -2405,10 +2452,14 @@ else:
                               use_container_width=True, on_click=_nl_suggest_cb, args=(_sentence,),
                               help=_sentence)
         elif result['status'] == 'error':
-            st.error(result.get('message') or '执行失败', icon=':material/error:')
+            _err_msg = (result.get('message') or (result.get('result') or {}).get('message')
+                        or '执行失败')
+            st.error(_err_msg, icon=':material/error:')
             st.caption('可以检查任务描述后重试，或改用顶部「手动流程」逐步执行。')
         else:
-            st.error(result.get('message') or '执行失败', icon=':material/error:')
+            _err_msg = (result.get('message') or (result.get('result') or {}).get('message')
+                        or '执行失败')
+            st.error(_err_msg, icon=':material/error:')
             st.caption('可以检查任务描述后重试，或改用顶部「手动流程」逐步执行。')
         if result.get('llm_error'):
             st.caption('离线兜底：本次结果由本地规则链路生成，不依赖网络或大模型接口。')
