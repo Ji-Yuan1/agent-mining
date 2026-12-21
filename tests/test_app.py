@@ -347,9 +347,15 @@ def test_mode_bar_is_sticky_and_data_reads_are_cached():
 
 
 def test_redesigned_layout_hooks_present():
-    """新版视觉布局：Hero 卡片、提示条、空状态与上传面板都有稳定样式挂点。"""
+    """新版视觉布局：Hero、模式条、手动两栏、自然语言输入区共用同一套白卡片挂点。"""
     source = APP.read_text(encoding='utf-8')
-    for token in ("key='hero'", "key='tool_info'", "key='empty_steps'", "key='upload_panel'",
-                  '.st-key-hero', '.st-key-tool_info', '.st-key-empty_steps',
-                  '[data-testid="stBaseButton-primary"]', '.hero-badge'):
+    for token in ("key='hero'", "key='mode_bar'", "key='nl_composer'",
+                  "key='manual_tools_panel'", "key='manual_steps_panel'",
+                  "key='tool_info'", "key='empty_steps'", "key='upload_panel'",
+                  '.st-key-hero', '.st-key-mode_bar', '.st-key-nl_composer',
+                  '.st-key-manual_tools_panel', '.st-key-manual_steps_panel',
+                  '.st-key-tool_info', '.st-key-empty_steps',
+                  '[data-testid="stBaseButton-primary"]', '.hero-badge', '.mode-context'):
         assert token in source, token
+    # 全页统一蓝色单色系，不再混用蓝紫渐变
+    assert '#4F46E5' not in source and '#F5F3FF' not in source
