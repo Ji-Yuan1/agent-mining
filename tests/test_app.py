@@ -17,6 +17,13 @@ def test_app_renders_without_exception():
     assert '数据挖掘自动化工具' in at.title[0].value
 
 
+def test_sidebar_expand_button_is_not_hidden_by_css():
+    """侧边栏收起后的「展开」按钮位于 stToolbar 内，样式不能把整个工具栏隐藏。"""
+    source = APP.read_text(encoding='utf-8')
+    assert '[data-testid="stToolbar"] {display: none;}' not in source
+    assert '[data-testid="stAppDeployButton"]' in source
+
+
 def test_cv_button_adds_at_most_one_step():
     """「加一步交叉验证」不能重复点击后堆出多条 T25。"""
     at = AppTest.from_file(str(APP), default_timeout=120)

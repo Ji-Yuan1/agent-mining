@@ -44,8 +44,9 @@ st.set_page_config(page_title='数据挖掘自动化工具', layout='wide')
 # 界面语言统一为中文：框架自带的英文按钮与文件大小提示用样式替换/隐藏，不影响任何功能
 st.markdown("""
 <style>
-[data-testid="stToolbar"] {display: none;}
+/* 只隐藏右上角部署/状态控件；不能隐藏整个 stToolbar，否则侧边栏收起后其中的「展开」按钮会一起消失 */
 #MainMenu {visibility: hidden;}
+[data-testid="stAppDeployButton"], [data-testid="stStatusWidget"] {display: none;}
 [data-testid="stFileUploaderDropzone"] button p {font-size: 0;}
 [data-testid="stFileUploaderDropzone"] button p::after {
     content: "选择文件"; font-size: 0.9rem; font-weight: 500;}
