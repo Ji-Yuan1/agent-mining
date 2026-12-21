@@ -248,7 +248,8 @@ div[data-testid="stLayoutWrapper"]:has(.st-key-mode_bar) {position: sticky; top:
 .st-key-mode_bar [data-testid="stColumn"]:last-child {flex: 0 0 auto !important;
     width: auto !important; min-width: auto !important;}
 /* 自然语言输入区里的列保持居中对齐；宽度交给列比例本身，避免嵌套行被误压扁 */
-.st-key-nl_composer [data-testid="stHorizontalBlock"] {align-items: center; gap: 0.6rem;}
+.advice-sentence {display: flex; align-items: center; height: 40px;
+    font-size: 0.9rem; color: #0F172A; line-height: 1.5;}
 .st-key-mode_bar [data-testid="stWidgetLabel"] {display: none;}
 .st-key-mode_bar [role="radiogroup"] {display: inline-flex; gap: 4px; background: #EEF3FB;
     padding: 4px; border-radius: 999px;}
@@ -1375,7 +1376,7 @@ def render_advice(advice: dict, key: str, compact: bool = False) -> None:
             st.caption(f'· {tip}')
         return
 
-    col_yes, col_no = st.columns(2)
+    col_yes, col_no = st.columns(2, vertical_alignment='top')
     with col_yes:
         st.markdown('**可以做**')
         for item in advice['can_do']:
@@ -1391,8 +1392,10 @@ def render_advice(advice: dict, key: str, compact: bool = False) -> None:
             st.write(f'- {tip}')
     st.markdown('**示例问句**')
     for index, sentence in enumerate(advice['sentences']):
-        col_text, col_use = st.columns([5, 1])
-        col_text.write(f'{index + 1}. {sentence}')
+        col_text, col_use = st.columns([5, 1], vertical_alignment='top')
+        col_text.markdown(
+            f'<div class="advice-sentence">{index + 1}. {html_lib.escape(sentence)}</div>',
+            unsafe_allow_html=True)
         if col_use.button('用这句', key=f'{key}_advice_fill_{index}'):
             st.session_state['nl_text'] = sentence
             st.rerun()
@@ -2285,7 +2288,7 @@ else:
                 st.caption(f"预演：{_preview.get('reason', '无法映射到工具')}")
 
         llm_ready = llm.available()
-        col_run, col_settings = st.columns([1, 4])
+        col_run, col_settings = st.columns([1, 4], vertical_alignment='center')
         run_clicked = col_run.button('运行', type='primary', use_container_width=True)
         with col_settings:
             with st.popover('解析设置', icon=':material/tune:'):
