@@ -223,7 +223,7 @@ st.markdown("""
     border-radius: var(--r-card) !important; box-shadow: var(--shadow-card);}
 .st-key-hero, .st-key-mode_bar, .st-key-nl_composer, .st-key-manual_tools_panel,
 .st-key-manual_steps_panel, .st-key-upload_panel {scroll-margin-top: 6.5rem;}
-.st-key-hero {border-left: 4px solid #2563EB !important; padding: 20px 24px 18px; margin-bottom: 12px;}
+.st-key-hero {padding: 20px 24px 18px; margin-bottom: 12px;}
 .st-key-nl_composer, .st-key-manual_tools_panel, .st-key-manual_steps_panel,
 .st-key-upload_panel {padding: 18px 20px !important;}
 .st-key-nl_composer, .st-key-upload_panel {margin-bottom: 10px;}
@@ -272,7 +272,7 @@ div[data-testid="stLayoutWrapper"]:has(.st-key-mode_bar) {position: sticky; top:
 
 /* 章节标题与说明文字 */
 [data-testid="stMainBlockContainer"] h3 {font-size: 1.02rem; font-weight: 700; color: #0F172A;
-    padding-left: 10px; border-left: 3px solid #2563EB; margin: 0 0 0.45rem; line-height: 1.35;}
+    padding-left: 0; margin: 0 0 0.45rem; line-height: 1.35;}
 [data-testid="stMainBlockContainer"] h3 a {display: none;}
 [data-testid="stCaptionContainer"] p {font-size: 0.82rem; line-height: 1.65; color: #64748B;}
 [data-testid="stMainBlockContainer"] hr {border-color: #E8EEF6; margin: 0.8rem 0;}
@@ -344,8 +344,8 @@ div.stButton > button, div[data-testid="stDownloadButton"] > button,
     font-size: 0.76rem; font-weight: 600; line-height: 1.5; white-space: nowrap;}
 
 /* 卡片内部的小提示条与空状态 */
-.st-key-tool_info {background: #F8FAFD; border-left: 3px solid #93C5FD;
-    border-radius: 0 8px 8px 0; padding: 8px 12px; margin: 2px 0 8px;}
+.st-key-tool_info {background: #F8FAFD; border: 1px solid var(--c-border);
+    border-radius: 10px; padding: 8px 12px; margin: 2px 0 8px;}
 .st-key-empty_steps {background: #F8FAFD; border: 1px dashed #C7D8F2 !important;
     border-radius: 12px !important; padding: 14px 16px !important;}
 
@@ -457,7 +457,7 @@ button:focus-visible, [role="button"]:focus-visible, a:focus-visible,
 .step-status.ok {background: #ECFDF3; color: #15803D;}
 .step-status.err {background: #FEF2F2; color: #B91C1C;}
 .step-status.idle {background: #F1F5F9; color: #64748B;}
-.error-card {background: #FEF2F2; border: 1px solid #FECACA; border-left: 4px solid #DC2626;
+.error-card {background: #FEF2F2; border: 1px solid #FECACA;
     border-radius: 12px; padding: 10px 12px; margin: 6px 0;}
 .error-card strong {color: #991B1B;}
 .upload-hints {display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px;}
