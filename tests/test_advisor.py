@@ -33,7 +33,11 @@ def test_regression_advice_refuses_classification():
 
 def test_text_and_missing_columns_lead_flow():
     """有缺失值时，「缺失值填充」必须排在推荐流程第一步。"""
+    from pathlib import Path
     for meta in dataset_manager.list_datasets():
+        # 注册表里可能残留文件已丢失的历史记录，跳过以免环境差异导致误报
+        if not Path(meta['file_path']).exists():
+            continue
         if meta.get('target_col') and meta['task_type'] == 'classification':
             advice = advisor.advise(meta)
             if '缺失值填充' in advice['flow']:

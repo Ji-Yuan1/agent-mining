@@ -153,22 +153,44 @@ def checksum_of(path: Path) -> str:
     return sha.hexdigest()
 
 
-def read_csv_any(source) -> pd.DataFrame:
-    """读取 CSV（文件路径或字节流）：utf-8-sig → utf-8 → gb18030 依次尝试，列名统一清洗。
+def _first_line(source) -> str:
+    """取文件首行文本，用于判断分隔符；读不出来返回空串。"""
+    try:
+        if isinstance(source, (bytes, bytearray)):
+            raw = bytes(source)[:8192]
+        else:
+            with open(source, 'rb') as handle:
+                raw = handle.read(8192)
+    except OSError:
+        return ''
+    for encoding in ('utf-8-sig', 'utf-8', 'gb18030'):
+        try:
+            return raw.decode(encoding).splitlines()[0]
+        except (UnicodeDecodeError, IndexError):
+            continue
+    return ''
 
-    上传预览与入库共用同一条规则，避免出现「预览失败但入库成功」这种自相矛盾的提示。
+
+def read_csv_any(source, nrows: int | None = None) -> pd.DataFrame:
+    """读取 CSV（文件路径或字节流），返回列名已清洗的 DataFrame。
+
+    先用 C 引擎按逗号快速读取（大文件比 python 引擎快一个数量级），
+    只有首行出现分号/制表符/竖线等其它分隔符时，才退回 python 引擎做分隔符探测。
+    nrows 用于只读前若干行做预览，避免把整份大文件读进内存。
     """
+    head = _first_line(source)
+    need_sniff = (',' not in head) and any(ch in head for ch in ';\t|')
+    attempts = [(None, 'python')] if need_sniff else [(',', 'c'), (None, 'python')]
     last: Exception | None = None
     for encoding in ('utf-8-sig', 'utf-8', 'gb18030'):
-        # sep=None 交给 pandas 猜分隔符；猜不出来（例如只有一列的文件）时退回逗号再读一次，
-        # 否则「只有一列」会被报成「编码与分隔符有问题」，误导用户去改编码
-        for sep in (None, ','):
+        for sep, engine in attempts:
             try:
                 if isinstance(source, (bytes, bytearray)):
-                    df = pd.read_csv(io.BytesIO(bytes(source)), sep=sep, engine='python',
-                                     encoding=encoding)
+                    df = pd.read_csv(io.BytesIO(bytes(source)), sep=sep, engine=engine,
+                                     encoding=encoding, nrows=nrows)
                 else:
-                    df = pd.read_csv(source, sep=sep, engine='python', encoding=encoding)
+                    df = pd.read_csv(source, sep=sep, engine=engine,
+                                     encoding=encoding, nrows=nrows)
             except (UnicodeDecodeError, csv.Error, pd.errors.EmptyDataError,
                     pd.errors.ParserError) as exc:
                 last = exc
@@ -455,8 +477,35 @@ def rename_dataset(dataset_id: str, new_name: str) -> dict:
     return meta
 
 
-_ID_LIKE = re.compile(r'^[ud]_[0-9a-f]{8,}$')
+def update_target(dataset_id: str, target_col: str | None) -> dict:
+    """修改目标列并重算任务类型，返回更新后的记录。
 
+    target_col 传空表示「不设目标列」（按聚类处理）。数据文件本身不动，
+    只改注册表与旁文件，因此同一份数据可以在分类 / 回归 / 聚类之间随时切换。
+    """
+    meta = find_dataset(dataset_id)
+    if meta is None:
+        raise KeyError(f'数据集不存在：{dataset_id}')
+    path = Path(meta['file_path'])
+    if not path.exists():
+        raise FileNotFoundError(f'数据文件缺失：{path}')
+    # 只读表头与目标列这一列：宽表（几千列）不必整份读入
+    columns = list(pd.read_csv(path, nrows=0).columns)
+    target = (target_col or '').strip() or None
+    if target is not None and target not in columns:
+        raise ValueError(f'数据里没有「{target}」这一列')
+    task_type = infer_task_type(pd.read_csv(path, usecols=[target]), target) if target else 'clustering'
+    n_features = len(columns) - (1 if target else 0)
+    with connection() as conn:
+        conn.execute('UPDATE datasets SET target_col = ?, task_type = ?, n_features = ? '
+                     'WHERE dataset_id = ?', (target, task_type, n_features, dataset_id))
+    meta.update({'target_col': target, 'task_type': task_type, 'n_features': n_features})
+    if meta.get('source') == 'upload':
+        _write_sidecar(meta)   # 目标列同步进旁文件，重建注册表后不会被覆盖回去
+    return meta
+
+
+_ID_LIKE = re.compile(r'^[ud]_[0-9a-f]{8,}$')
 
 def display_name(record: dict, fallback: str = '未命名数据集') -> str:
     """显示用名称：历史记录里 name 被写成了数据集标识时，回退成「未命名数据集」。"""

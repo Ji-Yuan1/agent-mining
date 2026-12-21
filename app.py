@@ -18,9 +18,10 @@ from core.pipeline import Pipeline
 from core.tool_registry import get_spec, list_tools
 
 
+@st.cache_data(show_spinner=False, max_entries=2)
 def _preview_frame(content: bytes) -> pd.DataFrame:
-    """上传预览：与入库共用同一套编码探测，避免 GBK 文件「预览失败但入库成功」。"""
-    return dataset_manager.read_csv_any(content)
+    """上传预览：只读前 500 行并缓存，避免大文件在每次页面重绘时被整份重新解析。"""
+    return dataset_manager.read_csv_any(content, nrows=500)
 
 
 def _require_streamlit_runtime() -> None:
@@ -585,10 +586,12 @@ with st.sidebar:
                 if target == '':
                     st.caption('不设目标列：导入后按聚类数据集处理，可做标准化、编码、聚类与画图。')
                 name = st.text_input('数据集名称', value=Path(upload.name).stem)
-                st.caption('点「入库」后，这份数据才会出现在上方「数据集」下拉里。')
+                st.caption('点「入库」后，这份数据才会出现在上方「数据集」下拉里；'
+                           '目标列选错也不用重传，可在「管理数据集」里随时修改。')
                 if st.button('入库'):
                     try:
-                        record = dataset_manager.save_dataset(content, upload.name, name, target)
+                        with st.spinner('正在解析并写入数据（几十 MB 的大文件需要几秒）…'):
+                            record = dataset_manager.save_dataset(content, upload.name, name, target)
                     except ValueError as exc:
                         # 同一份数据重复入库时，直接切到库里已有的那条，避免用户以为没成功
                         found = re.search(r'(u_[0-9a-f]+)', str(exc))
@@ -628,6 +631,37 @@ with st.sidebar:
                     st.session_state['manual_result'] = None
                     st.session_state['agent_result'] = None
                     st.rerun()
+            # 目标列决定这份数据能做分类/回归还是聚类，允许随时改，不必重新上传
+            try:
+                columns = list(pd.read_csv(record['file_path'], nrows=0).columns)
+            except (OSError, ValueError):
+                columns = []
+            if not columns:
+                # 文件被外部删掉时不能让整个页面崩掉，提示后仍可删除这条记录
+                st.caption('这条记录对应的 CSV 文件已丢失，无法修改目标列（可直接删除后重新上传）。')
+            else:
+                no_target = '（不设目标列，按聚类处理）'
+                current_target = record['target_col'] or no_target
+                target_options = [no_target] + columns
+                picked_target = st.selectbox(
+                    '目标列（决定能做分类/回归还是聚类，可随时修改）', target_options,
+                    index=target_options.index(current_target) if current_target in target_options else 0,
+                    key=f"target_{record['dataset_id']}",
+                    help='目标列只是标记「哪一列是预测答案」，数据所有列都完整保留；改完立即生效。')
+                if st.button('保存目标列'):
+                    try:
+                        with st.spinner('正在保存…'):
+                            updated = dataset_manager.update_target(
+                                record['dataset_id'], '' if picked_target == no_target else picked_target)
+                    except (KeyError, ValueError, FileNotFoundError) as exc:
+                        st.warning(f'修改失败：{exc}')
+                    else:
+                        reset_page_state()
+                        st.session_state['pending_dataset_label'] = label_of(updated)
+                        st.session_state['flash_message'] = (
+                            f"已修改目标列：{updated['target_col'] or '不设（按聚类）'}；"
+                            f"任务类型：{TASK_LABEL.get(updated['task_type'], updated['task_type'])}")
+                        st.rerun()
             confirm = st.checkbox('我确认删除这份数据（连同对应 CSV 文件）',
                                   key=f"confirm_del_{record['dataset_id']}")
             if col_d.button('删除', disabled=not confirm):
