@@ -243,10 +243,8 @@ div[data-testid="stLayoutWrapper"]:has(.st-key-mode_bar) {position: sticky; top:
     align-items: center; gap: 0.75rem;}
 .st-key-mode_bar [data-testid="stColumn"]:first-child {flex: 0 0 auto !important;
     width: auto !important; min-width: auto !important;}
-.st-key-mode_bar [data-testid="stColumn"]:nth-child(2) {flex: 1 1 0 !important;
+.st-key-mode_bar [data-testid="stColumn"]:last-child {flex: 1 1 0 !important;
     width: auto !important; min-width: 0 !important;}
-.st-key-mode_bar [data-testid="stColumn"]:last-child {flex: 0 0 auto !important;
-    width: auto !important; min-width: auto !important;}
 /* 自然语言输入区里的列保持居中对齐；宽度交给列比例本身，避免嵌套行被误压扁 */
 .advice-sentence {display: flex; align-items: center; height: 40px;
     font-size: 0.9rem; color: #0F172A; line-height: 1.5;}
@@ -1831,7 +1829,7 @@ if pending_mode:
     st.session_state['mode'] = pending_mode
 _prev_mode = st.session_state.get('last_mode')
 with st.container(border=True, key='mode_bar'):
-    mode_col, info_col, switch_col = st.columns([1.15, 2.1, 0.75], vertical_alignment='center')
+    mode_col, info_col = st.columns([1.1, 2.9], vertical_alignment='center')
     with mode_col:
         mode = st.radio('工作模式', ['自然语言', '手动流程'], horizontal=True, key='mode',
                         help='新手推荐「自然语言」：说一句话自动完成；'
@@ -1858,18 +1856,6 @@ with st.container(border=True, key='mode_bar'):
             f'<span class="ctx-tag">{_task_cn}</span>'
             f'<span class="status-pill {_status_cls}">{_status_text}</span></div>',
             unsafe_allow_html=True)
-    with switch_col:
-        with st.popover('切换', icon=':material/swap_horiz:', use_container_width=True):
-            quick_choice = st.selectbox('选择数据集', list(labels.keys()), key='quick_dataset_pick')
-            if st.button('切换数据集', key='quick_switch_btn', use_container_width=True):
-                if quick_choice != chosen_label:
-                    if _has_work_content():
-                        st.session_state['pending_switch_label'] = quick_choice
-                        st.session_state['confirm_switch_dataset'] = True
-                    else:
-                        st.session_state['pending_dataset_label'] = quick_choice
-                    st.rerun()
-                st.caption('已经是当前数据集。')
 
 _mode_switched = bool(_prev_mode and _prev_mode != mode)
 if _mode_switched and _has_work_content():
