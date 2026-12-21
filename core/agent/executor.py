@@ -12,41 +12,64 @@ from . import selector
 
 
 def _dataset_by_name(text: str) -> str | None:
-    """内置词典只认固定名称，这里再按注册表里的数据集名做一次直白匹配（含上传的数据集）。"""
+    """内置词典只认固定名称，这里再按注册表里的数据集名做一次直白匹配（含上传的数据集）。
+
+    既认完整名称出现在句子里，也认「名称核心」（去掉尺寸与宽表等形态词）出现，
+    例如数据叫「电商用户行为宽表_3000x3000」、用户只说「电商用户行为」也能对上。
+    """
     lowered = (text or '').lower()
     hit, hit_len = None, 0
     for item in dataset_manager.list_datasets():
-        name = (item['name'] or '').strip().lower()
-        if len(name) >= 2 and name in lowered and len(name) > hit_len:
-            hit, hit_len = item['dataset_id'], len(name)
+        keys = [(item['name'] or '').strip().lower(), selector._core(item['name'])]
+        for name in keys:
+            if len(name) >= 2 and name in lowered and len(name) > hit_len:
+                hit, hit_len = item['dataset_id'], len(name)
     return hit
 
 
+_PROFILE_COLUMN_LIMIT = 80
+
+
 def _dataset_profile(dataset_id: str) -> dict:
-    """给 AI 规划器的数据集概况：列名、类型、缺失数，保持紧凑以控制请求体积。"""
+    """给 AI 规划器的数据集概况：列名、类型、缺失数，保持紧凑以控制请求体积。
+
+    宽表（几千列）不能把列名整份塞进提示词：请求会膨胀到几十万 token，
+    模型要么被截断、要么只顾着看列名而漏掉「必须包含建模与指标」这类规则。
+    这里只列前若干列，并显式说明总列数。
+    """
     try:
         df, _ = dataset_manager.get_dataset(dataset_id)
     except (KeyError, FileNotFoundError, OSError):
         return {}
-    return {
+    columns = list(df.columns)
+    shown = columns[:_PROFILE_COLUMN_LIMIT]
+    profile = {
         'n_samples': int(len(df)),
+        'n_columns': len(columns),
         'columns': [{'name': col,
                      'dtype': 'numeric' if pd.api.types.is_numeric_dtype(df[col]) else 'text',
                      'missing': int(df[col].isna().sum())}
-                    for col in df.columns],
+                    for col in shown],
     }
+    if len(columns) > len(shown):
+        profile['columns_note'] = (f'共 {len(columns)} 列，为控制长度只列出前 {len(shown)} 列；'
+                                   '其余列类型与前者类似，规划时按整体特征处理即可')
+    return profile
 
 
 def _completion_steps(parsed: dict, tool_ids: list[str]) -> list[dict]:
-    """给大模型编排的步骤链补必备收尾。
+    """给大模型编排的步骤链补必备环节。
 
-    模型常只给"划分 + 模型"两步，跑完既没有指标也没有图，用户看到的就是"没有结果"。
-    这里按任务类型补齐：回归补 T28/T29，分类补 T13/T14（无交叉验证时），聚类补 T18/T23。
+    模型常只给「划分 + 模型」甚至只给预处理，跑完既没有指标也没有图，用户看到的就是
+    「做了一下就没了」。这里按任务类型补齐：缺模型补模型，缺指标补指标，缺图补图。
     """
     used = set(tool_ids)
     extra: list[dict] = []
     task = parsed.get('task_type')
     if task == 'regression':
+        if not used & REGRESSION_TOOLS:
+            extra.append({'tool_id': 'T27', 'params': {},
+                          'why': '补充随机森林回归模型：没有模型就只能停在预处理，给不出任何指标'})
         if 'T28' not in used:
             extra.append({'tool_id': 'T28', 'params': {},
                           'why': '补充回归指标（MAE、RMSE、R²），否则结果里没有可量化的结论'})
@@ -54,6 +77,9 @@ def _completion_steps(parsed: dict, tool_ids: list[str]) -> list[dict]:
             extra.append({'tool_id': 'T29', 'params': {},
                           'why': '补充预测值与真实值对比图，便于一眼看出预测偏差'})
     elif task == 'classification' and not parsed.get('cross_validate'):
+        if not used & CLASSIFIER_TOOLS and 'T25' not in used:
+            extra.append({'tool_id': 'T10', 'params': {},
+                          'why': '补充分类模型：没有模型就只能停在预处理，给不出任何指标'})
         if 'T13' not in used:
             extra.append({'tool_id': 'T13', 'params': {'average': 'macro'},
                           'why': '补充分类指标（准确率、精确率、召回率、F1），让结果可量化'})
@@ -61,6 +87,9 @@ def _completion_steps(parsed: dict, tool_ids: list[str]) -> list[dict]:
             extra.append({'tool_id': 'T14', 'params': {'normalize': False},
                           'why': '补充混淆矩阵图，看清哪些类别被分错'})
     elif task == 'clustering':
+        if not used & CLUSTER_TOOLS:
+            extra.append({'tool_id': 'T15', 'params': {'n_clusters': 3, 'random_state': 42},
+                          'why': '补充 K 均值聚类：没有聚类就只能停在预处理，给不出分组结果'})
         if 'T18' not in used:
             extra.append({'tool_id': 'T18', 'params': {},
                           'why': '补充轮廓系数，给聚类效果一个可比较的分数'})
@@ -211,6 +240,24 @@ def _align_task_with_dataset(parsed: dict, meta: dict) -> dict:
     return {**parsed, 'task_type': 'regression', 'ambiguous': ambiguous, 'evidence': evidence}
 
 
+_FULL_FLOW_CUES = ('常见', '常规', '完整', '全部', '处理和分析', '分析处理', '数据挖掘',
+                   '挖一挖', '都做', '能做的', '都可以')
+
+
+def _looks_like_full_flow(text: str, parsed: dict) -> bool:
+    """判断是否属于「做一套通用处理与分析」的宽泛请求。
+
+    这类请求要跑完整流程；大模型偶尔会理解成「只想看数据概况」而只排一步概览，
+    用确定性关键词兜住，保证同一句话每次都能拿到完整流程。
+    明确说「只看数据概览/统计描述」时不在此列。
+    """
+    if parsed.get('task_type') == 'full':
+        return True
+    if parsed.get('task_type') not in ('profile', 'unknown'):
+        return False
+    return any(cue in (text or '') for cue in _FULL_FLOW_CUES)
+
+
 def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
              use_llm: bool = False, progress=None) -> dict:
     """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。
@@ -243,6 +290,10 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
                     llm_note = '大模型未识别出任务类型，已改用本地规则解析'
     if not parsed:
         parsed = intent_parser.parse(text)
+    if _looks_like_full_flow(text, parsed):
+        # 宽泛请求统一按全流程处理：大模型偶尔会把它判成「只看数据概况」，
+        # 结果只跑一步概览就结束，用户会觉得「做了一下就没了」
+        parsed = {**parsed, 'task_type': 'full'}
     report('解析意图', 0.2, intent_parser.describe(parsed))
     base = {'intent': parsed, 'describe': intent_parser.describe(parsed), 'parser': parser_name}
     # 回退是设计行为，但必须把「哪一段、为什么」交给界面，否则用户只会看到"没接上"
@@ -278,7 +329,8 @@ def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
                                'task_type': hit_meta['task_type'], 'score': 10.0,
                                'reasons': ['语句里点名了这个数据集']}] + [
                                   c for c in candidates if c['dataset_id'] != named]
-        elif 'dataset' in parsed['ambiguous'] or not candidates or candidates[0]['score'] <= 0.5:
+        elif not candidates or candidates[0]['score'] < 6:
+            # 只有任务类型一致（≤3.5 分）不足以认定数据集，宁可反问也不猜
             report('需要补充信息', 1.0, '还没有确定要分析的数据集')
             return {**base, 'status': 'need_clarification', 'candidates': candidates[:5],
                     'question': '请指明要分析的数据集，可使用内置数据集或先上传 CSV。'}

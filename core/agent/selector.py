@@ -1,11 +1,53 @@
 """数据集检索与工具选配：本地打分排序与能力矩阵，不依赖在线模型。"""
 from __future__ import annotations
 
+import re
+from difflib import SequenceMatcher
+
 import pandas as pd
 
 from .. import dataset_manager
 
 DISTANCE_TOOLS = {'T07', 'T11', 'T12'}
+
+# 比对数据集名称时先抹掉的通用词：用户常说「用电商用户行为数据集」，
+# 上传的文件却叫「电商用户行为宽表_3000x3000」，不归一化就永远对不上
+_FILLER_WORDS = ('数据集', '数据表', '数据', '表格', '样本', 'csv')
+_FORM_WORDS = ('宽表', '大表', '明细', '汇总')
+
+
+def _norm(text: str) -> str:
+    """归一化名称：去掉空白、标点与「数据集/数据」这类通用后缀。"""
+    cleaned = re.sub(r'[\s_\-—·()（）\[\]【】,，。.、:：/\\|]+', '', str(text or '').lower())
+    for word in _FILLER_WORDS:
+        cleaned = cleaned.replace(word, '')
+    return cleaned
+
+
+def _core(name: str) -> str:
+    """名称核心：再去掉尺寸后缀与「宽表」这类形态词，留下业务名。"""
+    cleaned = _norm(name)
+    cleaned = re.sub(r'\d+x\d+', '', cleaned)
+    cleaned = re.sub(r'\d+', '', cleaned)
+    for word in _FORM_WORDS:
+        cleaned = cleaned.replace(word, '')
+    return cleaned
+
+
+def _name_match(term: str, item: dict) -> int:
+    """名称匹配打分：核心名互相包含 +6，字符相似度高 +4，不匹配 0。"""
+    term_norm = _norm(term)
+    name_norm = _norm(item['name'])
+    if not term_norm or not name_norm:
+        return 0
+    if term_norm in name_norm or name_norm in term_norm or term_norm in item['dataset_id']:
+        return 6
+    name_core = _core(item['name'])
+    if len(name_core) >= 2 and (name_core in term_norm or term_norm in name_core):
+        return 6
+    if len(term_norm) >= 2 and SequenceMatcher(None, term_norm, name_norm).ratio() >= 0.6:
+        return 4
+    return 0
 
 
 def probe(meta: dict) -> tuple[list[str], int]:
@@ -25,25 +67,34 @@ def score_datasets(intent: dict) -> list[dict]:
     """按名称命中、任务类型匹配与来源偏好打分排序，返回候选及得分依据。"""
     items = dataset_manager.list_datasets()
     hints = intent.get('datasets', [])
+    sentence = _norm(intent.get('text', ''))
     scored = []
     for item in items:
-        # 打分规则：编号命中 +10、名称命中 +6、任务类型一致 +3、内置数据集 +0.5
+        # 打分规则：编号命中 +10、名称命中 +6、名称相近 +4、任务类型一致 +3、内置数据集 +0.5
         score = 0.0
         reasons = []
+        matched = False
         for hint in hints:
             if hint['dataset_id'] == item['dataset_id']:
                 score += 10
                 reasons.append(f'数据集标识命中 {hint["dataset_id"]}')
-            else:
-                for term in hint['terms']:
-                    lowered = (term or '').lower()
-                    name = item['name'].lower()
-                    # 双向包含：既认「红酒」命中「红酒 wine」，也认用户多加了「数据集/数据」这类后缀
-                    if lowered and (lowered in name or name in lowered
-                                    or lowered in item['dataset_id'].lower()):
-                        score += 6
-                        reasons.append(f'名称命中「{term}」')
-                        break
+                matched = True
+                break
+            for term in hint['terms']:
+                points = _name_match(term, item)
+                if points:
+                    score += points
+                    reasons.append(f'名称命中「{term}」' if points == 6 else f'名称相近「{term}」')
+                    matched = True
+                    break
+            if matched:
+                break
+        if not matched:
+            # 名称没命中时，再看句子里是否直接念出了数据集的核心名（如「用电商用户行为数据」）
+            core = _core(item['name'])
+            if len(core) >= 2 and core in sentence:
+                score += 6
+                reasons.append(f'语句里提到「{core}」')
         task_type = intent.get('task_type')
         if task_type and task_type != 'unknown' and item['task_type'] == task_type:
             score += 3

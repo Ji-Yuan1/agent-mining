@@ -291,3 +291,29 @@ def test_guard_steps_folds_scaling_into_cross_validation():
     assert [step['tool_id'] for step in kept] == ['T25']
     assert kept[0]['params']['scale'] is True
     assert any('每一折' in note for note in notes)
+
+
+def test_uploaded_name_with_suffix_matches_business_name():
+    """上传名带尺寸后缀（宽表_3000x3000）时，用户只说业务名也要能对上。"""
+    import pandas as pd
+
+    from core.agent import selector
+
+    df = pd.DataFrame({'特征甲': [11, 22, 33, 44], '特征乙': [44, 33, 22, 11], '标签': [0, 1, 0, 1]})
+    rec = dataset_manager.save_dataset(df.to_csv(index=False).encode('utf-8'),
+                                       'wide_demo.csv', '电商用户行为宽表_3000x3000', '标签')
+    try:
+        # 情形一：大模型只给出带「数据集」后缀的口语线索
+        by_hint = selector.score_datasets({
+            'datasets': [{'dataset_id': '', 'terms': ['电商用户行为数据集']}],
+            'task_type': 'unknown', 'text': ''})
+        assert by_hint[0]['dataset_id'] == rec['dataset_id']
+        assert by_hint[0]['score'] >= 6
+
+        # 情形二：没有线索，只能靠句子里念出的业务名对上
+        by_sentence = selector.score_datasets({
+            'datasets': [], 'task_type': 'unknown',
+            'text': '对电商用户行为数据集做分类'})
+        assert by_sentence[0]['dataset_id'] == rec['dataset_id']
+    finally:
+        dataset_manager.delete_dataset(rec['dataset_id'])
