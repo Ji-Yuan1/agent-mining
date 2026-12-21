@@ -329,8 +329,9 @@ def test_theme_config_defines_cohesive_palette():
     assert 'toolbarMode' not in text
 
 
-def test_custom_font_does_not_override_material_icons():
-    """中文字体规则必须放行 Material Symbols 图标字体，避免图标变成英文连字。"""
+def test_css_does_not_override_streamlit_icon_fonts():
+    """自定义样式不能全局覆盖 font-family，否则 expander 等图标会变成英文连字。"""
     source = APP.read_text(encoding='utf-8')
-    assert '[data-testid="stIconMaterial"]' in source
-    assert 'font-family: "Material Symbols Rounded" !important' in source
+    style = source.split('<style>', 1)[1].split('</style>', 1)[0]
+    assert 'font-family:' not in style
+    assert '[class*="st-"]' not in style
