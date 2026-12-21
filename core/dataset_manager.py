@@ -379,8 +379,8 @@ def get_dataset(dataset_id: str) -> tuple[pd.DataFrame, dict]:
 
 
 def save_dataset(content: bytes, filename: str, name: str | None = None,
-                 target_col: str | None = None) -> dict:
-    """CSV 入库：编码探测、类型推断、默认目标列、重名校验。"""
+                 target_col: str | None = None, task_type: str | None = None) -> dict:
+    """CSV 入库：编码探测、类型推断、默认目标列、重名校验；可手动覆盖任务类型。"""
     init_db()
     raw = DATA_DIR / f'_tmp_{_slug(filename)}'
     raw.write_bytes(content)
@@ -398,7 +398,9 @@ def save_dataset(content: bytes, filename: str, name: str | None = None,
         target = target_col if target_col in df.columns else df.columns[-1]
     else:
         target = df.columns[-1]
-    task_type = infer_task_type(df, target)
+    task_type = task_type if task_type in ('classification', 'clustering', 'regression') else infer_task_type(df, target)
+    if target is None:
+        task_type = 'clustering'
     digest = hashlib.sha256(df.to_csv(index=False).encode('utf-8')).hexdigest()
     for item in list_datasets():
         if item['checksum'] == digest:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import html as html_lib
 import json
 import re
@@ -12,10 +13,11 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from streamlit.components.v1 import html as components_html
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from core import advisor, compare as compare_core, dataset_manager
+from core import advisor, compare as compare_core, dataset_manager, history as run_history
 from core.agent import executor, llm, selector
 from core.pipeline import Pipeline
 from core.tool_registry import get_spec, list_tools
@@ -67,11 +69,135 @@ def get_advice(meta: dict, steps: list[str] | None = None) -> dict:
                           tuple(steps or []))
 
 
+def _ux_script(body: str) -> None:
+    """在浏览器里补一点 Streamlit 做不到的键盘/滚动细节；测试环境里静默跳过。"""
+    try:
+        components_html(f'<script>(function(){{{body}}})();</script>', height=0)
+    except Exception:
+        pass
+
+
+def _set_query_state(key: str, value: str) -> None:
+    """把模式/数据集写进 URL 参数，刷新后可恢复；旧版本不支持的场景静默忽略。"""
+    try:
+        if st.query_params.get(key) != value:
+            st.query_params[key] = value
+    except Exception:
+        pass
+
+
+def _has_work_content() -> bool:
+    """当前是否有会被数据集切换清空的步骤/结果/草稿。"""
+    return bool(st.session_state.get('steps') or st.session_state.get('manual_result')
+                or st.session_state.get('agent_result'))
+
+
+def _dismiss_guide_cb() -> None:
+    """收起首屏新手引导。"""
+    st.session_state['guide_dismissed'] = True
+
+
+def _capture_page_state() -> dict:
+    """保存当前页面可撤销状态，用于重置/清空/删除步骤后的「撤销」。"""
+    keys = ('steps', 'manual_result', 'agent_result', 'plan_reasons', 'nl_text')
+    return {key: copy.deepcopy(st.session_state.get(key)) for key in keys}
+
+
+def _push_undo(message: str, payload: dict) -> None:
+    """记录一步可撤销操作；撤销入口显示在主区顶部。"""
+    st.session_state['undo_action'] = {'message': message, 'payload': payload}
+
+
+def _record_history(mode: str, result: dict, steps: list[dict] | None = None,
+                    text: str = '', elapsed: float | None = None) -> None:
+    """把本次运行摘要写入最近任务列表，供「继续上次任务」与历史恢复使用。"""
+    inner = result.get('result') if isinstance(result.get('result'), dict) else {}
+    dataset = result.get('dataset') or inner.get('dataset') or {}
+    metrics = result.get('metrics') or inner.get('metrics') or {}
+    status = result.get('status', '')
+    if status == 'success':
+        headline = _result_headline(metrics)
+    else:
+        headline = (result.get('message') or result.get('question') or status or '无结果')[:80]
+    try:
+        run_history.record_run({
+            'mode': mode,
+            'dataset_id': dataset.get('dataset_id') or '',
+            'dataset_name': dataset.get('name') or '',
+            'status': status,
+            'headline': headline,
+            'elapsed': round(elapsed, 2) if elapsed is not None else None,
+            'text': text,
+            'steps': copy.deepcopy(steps or []),
+            'target_col': dataset.get('target_col'),
+        })
+    except Exception:
+        pass
+
+
+def _short(text: str, limit: int = 18) -> str:
+    """列表/胶囊里的长句摘要：超过长度截断并补省略号。"""
+    text = (text or '').strip()
+    return text if len(text) <= limit else text[:limit] + '…'
+
+
+def _nl_suggest_cb(sentence: str) -> None:
+    """把建议问句写回输入框并触发一次自动运行（在按钮回调里改状态不触发报错）。"""
+    st.session_state['nl_text'] = sentence
+    st.session_state.pop('example_pill', None)
+    st.session_state['pending_nl_run'] = True
+    st.session_state['focus_nl_input'] = False
+
+
+def _clear_nl_cb() -> None:
+    """清空自然语言输入与当前结果，并让输入框重新获得焦点。"""
+    st.session_state['nl_text'] = ''
+    st.session_state.pop('example_pill', None)
+    st.session_state.pop('pending_nl_run', None)
+    st.session_state.pop('agent_result', None)
+    st.session_state['focus_nl_input'] = True
+
+
+def _edit_nl_cb() -> None:
+    """把结果区「改一句重跑」变成聚焦输入框，保留上次内容和数据集。"""
+    st.session_state['focus_nl_input'] = True
+
+
+def _to_manual_cb(steps: list[dict], reasons: list[str] | None = None) -> None:
+    """把自然语言解析出的步骤写入手动步骤链并切到手动模式。"""
+    st.session_state['steps'] = [
+        {'tool_id': s['tool_id'], 'params': dict(s.get('params') or {})} for s in steps]
+    st.session_state['plan_reasons'] = list(reasons or [])
+    st.session_state['pending_mode'] = '手动流程'
+    st.session_state['manual_result'] = None
+    st.session_state['flash_step_message'] = (
+        f'已把自然语言解析出的 {len(steps)} 步流程写入步骤链，可继续调整参数。')
+
+
 st.set_page_config(page_title='数据挖掘自动化工具', layout='wide', initial_sidebar_state='auto')
 
 # 界面语言统一为中文：框架自带的英文按钮与文件大小提示用样式替换/隐藏，不影响任何功能
 st.markdown("""
 <style>
+:root {
+    --c-primary: #2563EB;
+    --c-primary-dark: #1D4ED8;
+    --c-primary-soft: #EFF6FF;
+    --c-surface: #FFFFFF;
+    --c-canvas: #F4F7FC;
+    --c-border: #E3EAF4;
+    --c-border-strong: #D9E4F6;
+    --c-text: #0F172A;
+    --c-text-2: #475569;
+    --c-muted: #64748B;
+    --c-success: #16A34A;
+    --c-warning: #D97706;
+    --c-danger: #DC2626;
+    --r-card: 16px;
+    --r-inner: 12px;
+    --shadow-card: 0 6px 20px rgba(15, 23, 42, 0.04);
+    --shadow-float: 0 6px 18px rgba(15, 23, 42, 0.05);
+}
 /* 统一设计系统：白卡片 + 浅灰蓝画布 + 蓝色主色，所有区域共用同一套边框、圆角与阴影 */
 /* 只隐藏右上角部署/状态控件；不能隐藏整个 stToolbar，否则侧边栏收起后「展开」按钮会消失 */
 #MainMenu {visibility: hidden;}
@@ -93,8 +219,10 @@ st.markdown("""
 
 /* 统一卡片：Hero、自然语言输入区、手动两栏、上传面板都是同一套白底卡片 */
 .st-key-hero, .st-key-nl_composer, .st-key-manual_tools_panel, .st-key-manual_steps_panel,
-.st-key-upload_panel {background: #FFFFFF; border: 1px solid #E3EAF4 !important;
-    border-radius: 16px !important; box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);}
+.st-key-upload_panel {background: var(--c-surface); border: 1px solid var(--c-border) !important;
+    border-radius: var(--r-card) !important; box-shadow: var(--shadow-card);}
+.st-key-hero, .st-key-mode_bar, .st-key-nl_composer, .st-key-manual_tools_panel,
+.st-key-manual_steps_panel, .st-key-upload_panel {scroll-margin-top: 6.5rem;}
 .st-key-hero {border-left: 4px solid #2563EB !important; padding: 20px 24px 18px; margin-bottom: 12px;}
 .st-key-nl_composer, .st-key-manual_tools_panel, .st-key-manual_steps_panel,
 .st-key-upload_panel {padding: 18px 20px !important;}
@@ -115,15 +243,12 @@ div[data-testid="stLayoutWrapper"]:has(.st-key-mode_bar) {position: sticky; top:
     align-items: center; gap: 0.75rem;}
 .st-key-mode_bar [data-testid="stColumn"]:first-child {flex: 0 0 auto !important;
     width: auto !important; min-width: auto !important;}
-.st-key-mode_bar [data-testid="stColumn"]:last-child {flex: 1 1 0 !important;
+.st-key-mode_bar [data-testid="stColumn"]:nth-child(2) {flex: 1 1 0 !important;
     width: auto !important; min-width: 0 !important;}
-/* 自然语言输入区里的「运行 + 解析设置」保持同一行，窄屏也不拆开 */
-.st-key-nl_composer [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important;
-    align-items: center; gap: 0.6rem;}
-.st-key-nl_composer [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
-    flex: 0 0 120px !important; width: auto !important; min-width: 0 !important;}
-.st-key-nl_composer [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {
-    flex: 1 1 auto !important; width: auto !important; min-width: 0 !important;}
+.st-key-mode_bar [data-testid="stColumn"]:last-child {flex: 0 0 auto !important;
+    width: auto !important; min-width: auto !important;}
+/* 自然语言输入区里的列保持居中对齐；宽度交给列比例本身，避免嵌套行被误压扁 */
+.st-key-nl_composer [data-testid="stHorizontalBlock"] {align-items: center; gap: 0.6rem;}
 .st-key-mode_bar [data-testid="stWidgetLabel"] {display: none;}
 .st-key-mode_bar [role="radiogroup"] {display: inline-flex; gap: 4px; background: #EEF3FB;
     padding: 4px; border-radius: 999px;}
@@ -230,15 +355,182 @@ div.stButton > button, div[data-testid="stDownloadButton"] > button,
     [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
         flex: 1 1 100% !important; width: 100% !important; min-width: 100% !important;}
     .st-key-hero {padding: 18px 16px 16px;}
-    .st-key-hero [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; align-items: flex-start;}
+    .st-key-hero [data-testid="stHorizontalBlock"] {flex-wrap: wrap !important;
+        align-items: flex-start; gap: 0.5rem;}
     .st-key-hero [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
-        min-width: 0 !important; width: auto !important;}
-    .st-key-hero [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {flex: 1 1 0 !important;}
-    .st-key-hero [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {flex: 0 0 auto !important;}
+        flex: 1 1 auto !important; min-width: 0 !important; width: auto !important;}
+    .st-key-hero [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
+        flex: 1 1 100% !important;}
     .st-key-mode_bar {padding: 6px 9px !important;}
+    .st-key-mode_bar [data-testid="stColumn"]:nth-child(2) {display: none !important;}
+    .st-key-manual_steps_panel [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 calc(50% - 0.85rem) !important; width: auto !important;
+        min-width: calc(50% - 0.85rem) !important;}
+    .st-key-nl_hint_row [data-testid="stColumn"]:first-child {flex: 1 1 auto !important;
+        width: auto !important; min-width: 0 !important;}
+    .st-key-nl_hint_row [data-testid="stColumn"]:last-child {flex: 0 0 112px !important;
+        width: 112px !important; min-width: 112px !important;}
+    .st-key-nl_result_actions [data-testid="stColumn"]:nth-child(3) {display: none !important;}
+    .st-key-nl_result_actions [data-testid="stColumn"] {flex: 1 1 calc(50% - 0.85rem) !important;
+        width: auto !important; min-width: calc(50% - 0.85rem) !important;}
+    .st-key-dismiss_guide {display: flex; justify-content: flex-end;}
     .mode-context {justify-content: flex-start; font-size: 0.78rem;}
     .mode-context .ctx-meta {display: none;}
 }
+
+/* ===== 可访问性与细节打磨 ===== */
+button:focus-visible, [role="button"]:focus-visible, a:focus-visible,
+[data-testid="stBaseButton-pills"]:focus-visible, summary:focus-visible,
+[data-testid="stSelectbox"] [data-baseweb="select"]:focus-within {
+    outline: 2px solid var(--c-primary) !important; outline-offset: 2px;}
+[data-testid="stCaptionContainer"] p {color: #5B6B82;}
+.mode-context .ctx-meta, .recent-meta {color: #64748B;}
+/* 卡片内嵌套面板改用浅底色，减少盒中盒 */
+.st-key-nl_composer [data-testid="stExpander"],
+.st-key-manual_tools_panel [data-testid="stExpander"],
+.st-key-manual_steps_panel [data-testid="stExpander"] {
+    background: #F8FAFD !important; border-color: transparent !important;}
+.st-key-nl_composer [data-testid="stExpander"] summary:hover,
+.st-key-manual_tools_panel [data-testid="stExpander"] summary:hover {background: #EFF4FB;}
+/* 首屏引导条与快捷入口 */
+.guide-strip {display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
+    background: #F8FAFD; border: 1px solid var(--c-border); border-radius: 12px;
+    padding: 8px 12px; margin: 2px 0 8px; font-size: 0.82rem; color: var(--c-text-2);}
+.guide-step {display: inline-flex; align-items: center; gap: 6px;}
+.guide-num {display: inline-flex; width: 18px; height: 18px; border-radius: 50%;
+    align-items: center; justify-content: center; background: var(--c-primary);
+    color: #FFFFFF; font-size: 0.68rem; font-weight: 700; flex: 0 0 auto;}
+.guide-note {color: var(--c-muted); font-size: 0.76rem;}
+.hero-actions {display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end;}
+.side-title {font-size: 0.72rem; font-weight: 700; color: #64748B; letter-spacing: 0.06em;
+    margin: 10px 0 4px; text-transform: uppercase;}
+.recent-card {display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border: 1px solid var(--c-border); border-radius: 10px;
+    background: #FFFFFF; margin-bottom: 6px;}
+.recent-card strong {font-size: 0.84rem; color: var(--c-text);}
+.recent-meta {font-size: 0.74rem; color: var(--c-muted); line-height: 1.5;}
+.status-pill {display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+    border-radius: 999px; font-size: 0.73rem; font-weight: 600; line-height: 1.6;}
+.status-ok {background: #ECFDF3; color: #15803D; border: 1px solid #BBF7D0;}
+.status-idle {background: #F1F5F9; color: #475569; border: 1px solid #E2E8F0;}
+.status-warn {background: #FFF7ED; color: #C2410C; border: 1px solid #FED7AA;}
+.status-err {background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA;}
+.mode-subhint {font-size: 0.68rem; color: var(--c-muted); line-height: 1.35; margin: 2px 0 0 2px;}
+.mode-context .ctx-source {padding: 1px 7px; border-radius: 999px; background: #F1F5F9;
+    color: #475569; font-size: 0.7rem; font-weight: 600; border: 1px solid #E2E8F0;}
+.draft-badge {display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px;
+    border-radius: 999px; background: #FEF3C7; border: 1px solid #FDE68A; color: #92400E;
+    font-size: 0.7rem; font-weight: 600; margin-left: 8px;}
+.hint-row {display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 8px;}
+.hint-chip {display: inline-block; padding: 3px 9px; border-radius: 999px;
+    background: #F8FAFD; border: 1px solid var(--c-border); color: var(--c-text-2);
+    font-size: 0.74rem; line-height: 1.5;}
+.parse-status {display: flex; align-items: center; gap: 6px; justify-content: flex-end;
+    flex-wrap: wrap; font-size: 0.76rem; color: var(--c-muted); min-height: 32px;}
+.parse-dot {display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #94A3B8;}
+.parse-dot.on {background: #16A34A;}
+.preview-strip {background: #F8FBFF; border: 1px dashed #BFD7FA; border-radius: 10px;
+    padding: 8px 11px; margin: 6px 0 2px; font-size: 0.8rem; color: #334155; line-height: 1.6;}
+.preview-strip strong {color: #1D4ED8;}
+.action-row {display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 8px;}
+.action-row .stButton {margin: 0;}
+.result-toolbar {display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 8px; margin: 2px 0 7px; padding: 8px 12px; border: 1px solid var(--c-border);
+    border-radius: 12px; background: #F8FAFD; font-size: 0.8rem; color: #475569;}
+.result-toolbar strong {color: var(--c-text);}
+.figure-toolbar {display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 4px;}
+.figure-toolbar .fig-cap {font-size: 0.78rem; color: var(--c-muted);}
+.metric-unit {font-size: 0.72rem; color: var(--c-muted); margin-left: 4px; font-weight: 500;}
+.step-card {border: 1px solid var(--c-border); border-radius: 12px; background: #FFFFFF;
+    padding: 10px 12px; margin-bottom: 8px;}
+.step-card.disabled {opacity: 0.65;}
+.step-head {display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;}
+.step-title {display: flex; align-items: center; gap: 8px; font-size: 0.88rem; font-weight: 700; color: var(--c-text);}
+.step-index {display: inline-flex; align-items: center; justify-content: center; width: auto;
+    height: auto; border-radius: 999px; padding: 2px 8px; white-space: nowrap;
+    background: var(--c-primary-soft); color: var(--c-primary-dark);
+    font-size: 0.68rem; font-weight: 700; flex: 0 0 auto;}
+.step-params {font-size: 0.76rem; color: var(--c-muted); margin-top: 4px; line-height: 1.55;}
+.step-status {font-size: 0.72rem; font-weight: 600; padding: 1px 8px; border-radius: 999px;}
+.step-status.ok {background: #ECFDF3; color: #15803D;}
+.step-status.err {background: #FEF2F2; color: #B91C1C;}
+.step-status.idle {background: #F1F5F9; color: #64748B;}
+.error-card {background: #FEF2F2; border: 1px solid #FECACA; border-left: 4px solid #DC2626;
+    border-radius: 12px; padding: 10px 12px; margin: 6px 0;}
+.error-card strong {color: #991B1B;}
+.upload-hints {display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px;}
+.tag-badge {display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 0.7rem;
+    font-weight: 600; background: #EFF6FF; color: #1D4ED8; border: 1px solid #DBEAFE;}
+.tag-badge.missing {background: #FFF7ED; color: #C2410C; border-color: #FED7AA;}
+.tag-badge.text {background: #F0F7FF; color: #0369A1; border-color: #BAE6FD;}
+.tag-badge.num {background: #ECFDF5; color: #047857; border-color: #A7F3D0;}
+.empty-result-tip {background: #F8FAFD; border: 1px dashed #C7D8F2; border-radius: 12px;
+    padding: 10px 12px; color: #5B6B82; font-size: 0.82rem;}
+.run-elapsed {font-size: 0.76rem; color: var(--c-muted);}
+.quick-search-result {padding: 5px 8px; border-bottom: 1px solid #F1F5F9; font-size: 0.8rem;}
+.quick-search-result:last-child {border-bottom: none;}
+.undo-strip {display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: #FFF7ED; border: 1px solid #FED7AA; border-radius: 10px; padding: 7px 10px;
+    font-size: 0.8rem; color: #9A3412; margin-bottom: 8px;}
+/* 轻量过渡，尊重减少动效偏好 */
+.st-key-nl_composer, .st-key-manual_tools_panel, .st-key-manual_steps_panel, .st-key-upload_panel {
+    animation: fadeUp 0.18s ease-out;}
+@keyframes fadeUp {from {opacity: 0; transform: translateY(3px);} to {opacity: 1; transform: none;}}
+/* 移动端：触控热区至少 44px，隐藏冗长提示 */
+@media (max-width: 900px), (pointer: coarse) {
+    [data-testid="stBaseButton-pills"] {min-height: 44px; padding: 8px 14px !important;}
+    .st-key-mode_bar [role="radiogroup"] > label {min-height: 40px; padding: 8px 15px !important;}
+    div.stButton > button, [data-testid="stPopoverButton"] {min-height: 40px;}
+    .parse-status {justify-content: flex-start;}
+    .guide-note {display: none;}
+    .mode-subhint {display: none;}
+    .figure-toolbar {flex-wrap: wrap;}
+}
+@media (max-width: 640px) {
+    .st-key-mode_bar [data-testid="stColumn"]:nth-child(2) {display: none !important;}
+    .st-key-hero h1 {font-size: 1.15rem;}
+    .st-key-hero {padding: 14px 14px 12px;}
+    .mode-context span:first-child {display: none;}
+    .mode-context {gap: 4px;}
+    .metric-card-grid [data-testid="stMetric"] {padding: 10px 11px;}
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {animation-duration: 0.001ms !important;
+        transition-duration: 0.001ms !important; scroll-behavior: auto !important;}
+    [data-testid="stBaseButton-primary"]:hover {transform: none;}
+}
+@media (prefers-contrast: more) {
+    :root {--c-border: #94A3B8; --c-muted: #334155; --c-border-strong: #94A3B8;}
+    [data-testid="stCaptionContainer"] p {color: #334155;}
+}
+/* ===== 100 项 UI/UX 优化补充样式 ===== */
+.parse-badge {display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+    border-radius: 999px; font-size: 0.72rem; font-weight: 700;}
+.parse-badge.parse-local {background: #F1F5F9; color: #475569; border: 1px solid #E2E8F0;}
+.parse-badge.parse-llm {background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE;}
+.step-card-title {display: flex; align-items: center; gap: 8px; font-size: 0.9rem;
+    color: var(--c-text); flex-wrap: wrap;}
+.step-card-title code {font-size: 0.72rem; color: #64748B; background: #F1F5F9;
+    padding: 1px 6px; border-radius: 6px;}
+.step-badge {display: inline-flex; align-items: center; justify-content: center;
+    padding: 1px 8px; border-radius: 999px; background: #EFF6FF; color: #1D4ED8;
+    border: 1px solid #DBEAFE; font-size: 0.68rem; font-weight: 700;}
+.st-key-switch_confirm {border: 1px solid #FED7AA !important; background: #FFFBEB !important;
+    border-radius: 12px !important; padding: 10px 12px !important; margin-bottom: 10px;}
+.cm-table {border-collapse: collapse; margin: 4px 0 8px; font-size: 0.78rem;}
+.cm-table th, .cm-table td {border: 1px solid #E2E8F0; padding: 5px 10px; text-align: center;
+    min-width: 46px;}
+.cm-table th {background: #F8FAFD; color: #334155; font-weight: 700;}
+.st-key-upload_panel .hint-chip {white-space: nowrap;}
+/* 指标卡在窄屏保持两列，不全部堆成一列 */
+@media (max-width: 900px) {
+    .st-key-metrics_grid [data-testid="stHorizontalBlock"] {flex-wrap: wrap !important;}
+    .st-key-metrics_grid [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 calc(50% - 0.5rem) !important; width: auto !important;
+        min-width: calc(50% - 0.5rem) !important;}
+}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -247,6 +539,11 @@ CATEGORY_OPTIONS = {'全部工具': None, '⓪ 了解数据（特征概览）': 
                     '② 训练分类模型': 'classify', '③ 回归预测模型': 'regression',
                     '④ 聚类分组': 'cluster', '⑤ 评估效果': 'evaluate', '⑥ 画图看数据': 'visualize'}
 TASK_LABEL = {'classification': '分类', 'clustering': '聚类', 'regression': '回归'}
+# 工具输入/输出的中文展示名；未收录的值原样展示，避免隐藏新工具的信息
+INPUT_CN = {'dataframe': '数据表（DataFrame）', 'model': '已训练模型'}
+OUTPUT_CN = {'prediction': '预测结果列', 'metrics': '评估指标', 'matrix': '混淆矩阵数据',
+             'figure': '图表文件', 'labels': '聚类标签列', 'data': '处理后的数据表',
+             'text': '文字说明', 'model': '已训练模型', 'compare': '对比结果'}
 
 # 勾选标记用内联 SVG 矢量图实现，避免符号字符在不同系统上被渲染成 emoji
 CHECK_ICON_SVG = (
@@ -429,26 +726,28 @@ TOOL_PLAIN = {
 }
 
 
-def _render_param_widget(param, spec, meta: dict, df: pd.DataFrame):
-    """按参数类型渲染一个控件并返回当前值：数字 / 勾选 / 下拉 / 多选列 / 文本。"""
-    key = f'param_{spec.tool_id}_{param.name}'
+def _render_param_widget(param, spec, meta: dict, df: pd.DataFrame,
+                         key_prefix: str = '', current_params: dict | None = None):
+    """按参数类型渲染一个控件并返回当前值；key_prefix 用于步骤卡片内联编辑避免 key 冲突。"""
+    key = f'{key_prefix}param_{spec.tool_id}_{param.name}'
+    current = (current_params or {}).get(param.name, param.default)
     param_help = f'默认值：{fmt_default(param.default)}；留空或保持默认即按推荐值处理。'
     if param.type == 'int':
         low = int(param.min) if param.min is not None else 1
         high = int(param.max) if param.max is not None else 1000
-        default = int(param.default) if param.default is not None else low
+        default = int(current) if current is not None else low
         return st.number_input(param.desc or param.name, min_value=low, max_value=high,
                                value=min(max(default, low), high), key=key, help=param_help)
     if param.type == 'float':
         low_f = float(param.min) if param.min is not None else 0.0
         high_f = float(param.max) if param.max is not None else 100.0
-        default_f = float(param.default) if param.default is not None else low_f
+        default_f = float(current) if current is not None else low_f
         return st.number_input(param.desc or param.name, min_value=low_f, max_value=high_f,
                                value=min(max(default_f, low_f), high_f), key=key, help=param_help)
     if param.type == 'bool':
-        return st.checkbox(param.desc or param.name, value=bool(param.default), key=key, help=param_help)
+        return st.checkbox(param.desc or param.name, value=bool(current), key=key, help=param_help)
     if param.type == 'choice':
-        default_index = param.choices.index(param.default) if param.default in param.choices else 0
+        default_index = param.choices.index(current) if current in param.choices else 0
         return st.selectbox(param.desc or param.name, param.choices, index=default_index, key=key,
                             format_func=lambda v: CHOICE_LABELS.get(v, v), help=param_help)
     if param.type == 'columns':
@@ -464,10 +763,10 @@ def _render_param_widget(param, spec, meta: dict, df: pd.DataFrame):
         if not candidates:
             st.caption(f'当前数据集没有可选的{kind_hint}（已排除目标列 {target}），留空即按默认处理。')
         picked_cols = st.multiselect(
-            param.desc or param.name, candidates, default=None, key=key,
-            help=f'候选为{kind_hint}；留空表示按工具默认规则自动选择。')
+            param.desc or param.name, candidates, default=current if isinstance(current, list) else None,
+            key=key, help=f'候选为{kind_hint}；留空表示按工具默认规则自动选择。')
         return picked_cols or None
-    return st.text_input(param.desc or param.name, value=str(param.default or ''), key=key, help=param_help)
+    return st.text_input(param.desc or param.name, value=str(current or ''), key=key, help=param_help)
 
 
 def _needed_preprocess_steps(df: pd.DataFrame, meta: dict, steps: list[dict]) -> list[dict]:
@@ -513,11 +812,14 @@ def _run_manual_pipeline(dataset_id: str, steps: list[dict]) -> dict:
                                  else '执行结束（请查看下方错误提示）'),
                           state='complete' if ok else 'error', expanded=False)
     st.session_state['manual_elapsed'] = elapsed
+    if ok:
+        st.session_state['guide_dismissed'] = True
+    _record_history('manual', result, steps=steps, elapsed=elapsed)
     return result
 
 
 def boot() -> None:
-    """启动时初始化注册表与内置数据集，只执行一次。"""
+    """启动时初始化注册表、内置数据集与跨页面默认状态。"""
     if 'booted' not in st.session_state:
         dataset_manager.ensure_builtin()
         st.session_state['booted'] = True
@@ -526,6 +828,20 @@ def boot() -> None:
         st.session_state.setdefault('agent_result', None)
         st.session_state.setdefault('nl_text', '')
         st.session_state.setdefault('active_dataset_id', None)
+        st.session_state.setdefault('guide_dismissed', False)
+        st.session_state.setdefault('last_mode', None)
+        st.session_state.setdefault('last_nl_text', '')
+        st.session_state.setdefault('undo_action', None)
+        st.session_state.setdefault('confirm_clear_steps', False)
+        st.session_state.setdefault('editing_step', None)
+        st.session_state.setdefault('focus_nl_input', False)
+        st.session_state.setdefault('run_trigger', None)
+    try:
+        qp_mode = st.query_params.get('mode')
+        if qp_mode in ('自然语言', '手动流程') and 'mode' not in st.session_state:
+            st.session_state['mode'] = qp_mode
+    except Exception:
+        pass
 
 
 def reset_page_state() -> None:
@@ -538,10 +854,14 @@ def reset_page_state() -> None:
     st.session_state['manual_result'] = None
     st.session_state['agent_result'] = None
     st.session_state['plan_reasons'] = None
+    st.session_state['confirm_clear_steps'] = False
+    st.session_state['editing_step'] = None
+    st.session_state['undo_action'] = None
     for key in [k for k in list(st.session_state.keys())
-                if k.startswith('param_') or k.startswith('branch_')
+                if k.startswith('param_') or k.startswith('branch_') or k.startswith('edit_')
                 or k in ('example_pick', 'example_pill', 'reset_example_pill', 'pending_nl_run',
-                         'pending_mode', 'confirm_reset', 'compare_result', 'cmp_dataset')]:
+                         'pending_mode', 'confirm_reset', 'compare_result', 'cmp_dataset',
+                         'pending_switch_label', 'confirm_switch_dataset')]:
         st.session_state.pop(key, None)
 
 
@@ -565,13 +885,16 @@ def _show_figure_dialog(path: str, caption: str) -> None:
 
 
 def render_figure_card(path: str, caption: str, key: str) -> None:
-    """渲染一张图表卡片：图 + 说明 + 「放大查看」按钮。"""
+    """渲染一张图表卡片：图 + 说明 + 放大/下载统一工具条。"""
     render_figure(path)
-    cap_col, zoom_col = st.columns([3.2, 1])
+    cap_col, zoom_col, dl_col = st.columns([3.2, 1, 1])
     cap_col.caption(caption)
     if zoom_col.button('放大查看', key=f'{key}_zoom', use_container_width=True,
                        icon=':material/zoom_in:'):
         _show_figure_dialog(path, caption)
+    if path and Path(path).exists():
+        dl_col.download_button('下载原图', Path(path).read_bytes(), file_name=Path(path).name,
+                               mime='image/png', key=f'{key}_fig_dl', use_container_width=True)
 
 
 def _dataset_chips(df: pd.DataFrame, meta: dict) -> str:
@@ -730,22 +1053,42 @@ KEY_METRICS = [
 ]
 
 
+METRIC_HELP = {
+    'accuracy': '预测正确的比例，越高越好。',
+    'precision': '预测为正的样本里真正为正的比例，越高越好。',
+    'recall': '真实正样本里被找出来的比例，越高越好。',
+    'f1': '精确率与召回率的调和平均，综合衡量分类效果。',
+    'r2': '越接近 1 解释力度越强；≤0 表示不如直接猜平均值。',
+    'rmse': '均方根误差，越小越好，单位与目标列一致。',
+    'mae': '平均绝对误差，越小越好，单位与目标列一致。',
+    'silhouette': '轮廓系数，-1~1，越接近 1 说明分组越清晰。',
+    'n_clusters': '聚类得到的簇数量。',
+    'cv_accuracy_mean': '交叉验证各折准确率的均值，越高越好。',
+    'cv_accuracy_std': '交叉验证各折准确率的标准差，越小越稳定。',
+    'n_rows': '数据集的样本行数。', 'n_cols': '数据集列数（含目标列）。',
+    'n_missing': '数据集中缺失值的总个数。',
+}
+
+
 def render_metric_cards(metrics: dict) -> None:
-    """把全部核心指标做成指标卡网格，每行最多 4 张。"""
-    shown = [(label, metrics[key], fmt) for key, label, fmt in KEY_METRICS
+    """把核心指标做成指标卡网格；每张卡带口径 tooltip，窄屏两列排布。"""
+    shown = [(label, metrics[key], fmt, METRIC_HELP.get(key, ''))
+             for key, label, fmt in KEY_METRICS
              if key in metrics and isinstance(metrics[key], (int, float))]
     if not shown:
         return
-    for start in range(0, len(shown), 4):
-        row = shown[start:start + 4]
-        columns = st.columns(len(row))
-        for column, (label, value, fmt) in zip(columns, row):
-            if fmt == 'pct':
-                column.metric(label, f'{value:.2%}')
-            elif fmt == 'int':
-                column.metric(label, f'{int(value)}')
-            else:
-                column.metric(label, f'{value:g}' if abs(value) < 1e-3 else f'{value:.4g}')
+    with st.container(key='metrics_grid'):
+        for start in range(0, len(shown), 4):
+            row = shown[start:start + 4]
+            columns = st.columns(len(row))
+            for column, (label, value, fmt, tip) in zip(columns, row):
+                if fmt == 'pct':
+                    column.metric(label, f'{value:.2%}', help=tip or None)
+                elif fmt == 'int':
+                    column.metric(label, f'{int(value)}', help=tip or None)
+                else:
+                    column.metric(label, f'{value:g}' if abs(value) < 1e-3 else f'{value:.4g}',
+                                  help=tip or None)
 
 
 def _metric_guide(metrics: dict) -> str:
@@ -762,6 +1105,25 @@ def _metric_guide(metrics: dict) -> str:
         return ('怎么看：概览只描述数据本身（列类型、缺失、取值范围），不下结论；'
                 '看完再决定补缺失、编码、标准化，或直接建模。')
     return '怎么看：指标含义见上方中文名称，数值对比着看更有意义。'
+
+
+def _heatmap_table_html(cm: pd.DataFrame) -> str:
+    """把混淆矩阵渲染成带深浅底色的 HTML 表格，避免依赖额外绘图库。"""
+    if cm.empty:
+        return ''
+    max_value = max(int(cm.values.max()), 1)
+    head = ''.join(f'<th>{html_lib.escape(str(col))}</th>' for col in ['真实 \\ 预测'] + list(cm.columns))
+    rows = []
+    for idx, row in cm.iterrows():
+        cells = []
+        for value in row.values:
+            value = int(value)
+            alpha = 0.08 + 0.62 * (value / max_value if max_value else 0)
+            colour = '#ffffff' if alpha > 0.45 else '#0f172a'
+            cells.append(f'<td style="background:rgba(37,99,235,{alpha:.2f});color:{colour}">{value}</td>')
+        rows.append(f'<tr><th>{html_lib.escape(str(idx))}</th>' + ''.join(cells) + '</tr>')
+    return ('<table class="cm-table"><thead><tr>' + head + '</tr></thead><tbody>'
+            + ''.join(rows) + '</tbody></table>')
 
 
 def render_result(result: dict, key: str, explanation: list[str] | None = None,
@@ -784,19 +1146,39 @@ def render_result(result: dict, key: str, explanation: list[str] | None = None,
 
     if status != 'success':
         st.error(f"执行失败：{result.get('message', '未知错误')}", icon=':material/error:')
+        message = result.get('message', '')
+        if any(key in message for key in ('非数值', '文字', '缺失', '空值', 'NaN', '类别编码')):
+            st.info('下一步：可以在步骤链最前面加入「缺失值填充 T01」与「类别编码 T04」，'
+                    '或点上方「自动补齐预处理并重新执行」。')
+        elif any(key in message for key in ('顺序', '缺少', '没有分类模型', '没有回归模型', '没有聚类')):
+            st.info('下一步：按「预处理 → 训练测试划分 → 模型 → 评估 → 画图」的顺序检查步骤链。')
+        else:
+            st.info('下一步：检查参数里的列名是否存在，或切换数据集后重试；也可以改用自然语言模式一键生成流程。')
         for warning in result.get('warnings') or []:
             st.warning(warning)
         if trace_frame is not None:
             with st.expander(f'执行轨迹（运行到第 {len(trace)} 步）', expanded=False):
                 st.dataframe(trace_frame, hide_index=True)
-        st.caption('修复建议：检查步骤顺序（预处理 → 训练测试划分 → 模型 → 评估），'
-                   '或改用顶部「自然语言」模式一键生成推荐流程。')
         return
 
     if show_banner:
         st.success(f"**执行完成**：{_result_headline(metrics)}", icon=':material/task_alt:')
     for warning in result.get('warnings') or []:
         st.warning(warning)
+    # 结果区固定头部：结论 + 报告下载；详细导出仍收在下方，减少长页面来回找
+    report_html = build_report_html(result, explanation)
+    dataset = result.get('dataset') or {}
+    trace_seconds = sum(float(t.get('seconds') or 0) for t in (trace or []))
+    toolbar_col, report_col = st.columns([4, 1.45], vertical_alignment='center')
+    toolbar_col.markdown(
+        f'<div class="result-toolbar"><span><strong>结果摘要</strong> · '
+        f'{html_lib.escape(str(dataset.get("name", "当前数据集")))} · '
+        f'{len(trace or [])} 步 · 状态：成功</span>'
+        f'<span class="run-elapsed">步骤耗时 {trace_seconds:.2f} 秒</span></div>',
+        unsafe_allow_html=True)
+    report_col.download_button('下载完整分析报告（HTML）', report_html.encode('utf-8'),
+                               file_name='分析报告.html', mime='text/html',
+                               key=f'{key}_report_html', use_container_width=True)
     if metrics:
         render_metric_cards(metrics)
         st.caption(_metric_guide(metrics))
@@ -819,27 +1201,55 @@ def render_result(result: dict, key: str, explanation: list[str] | None = None,
                 '分类推荐 T24 混淆矩阵图）。')
 
     data = result.get('data')
-    rows = [{'指标': METRIC_LABELS.get(k, k), '数值': _fmt(cn_value(v))}
+    # 指标明细与指标卡口径统一：百分比类指标统一显示为百分比，其余按原格式
+    rows = [{'指标': METRIC_LABELS.get(k, k),
+             '数值': fmt_metric(k, v) if isinstance(v, (int, float)) and not isinstance(v, bool)
+                     else _fmt(cn_value(v))}
             for k, v in metrics.items()]
     metrics_frame = pd.DataFrame(rows)
+    _top_features = metrics.get('top_features')
+    if isinstance(_top_features, list) and _top_features:
+        with st.expander('特征重要性 Top（树模型给出，越大越关键）', expanded=False):
+            _imp_rows = []
+            for _item in _top_features:
+                _text = str(_item)
+                if ':' in _text:
+                    _name, _value = _text.rsplit(':', 1)
+                    try:
+                        _imp_rows.append({'特征': _name, '重要性': float(_value)})
+                    except ValueError:
+                        continue
+            if _imp_rows:
+                _imp = pd.DataFrame(_imp_rows).sort_values('重要性', ascending=False)
+                st.bar_chart(_imp.set_index('特征'))
+                st.dataframe(_imp, hide_index=True)
+            else:
+                st.caption('当前步骤没有返回可解析的特征重要性。')
+    _y_true, _pred = result.get('y_true'), result.get('pred')
+    if isinstance(_y_true, pd.Series) and isinstance(_pred, pd.Series) \
+            and len(_y_true) == len(_pred) and len(_y_true) > 0:
+        with st.expander('混淆矩阵热力图（行 = 真实类别，列 = 预测类别）', expanded=False):
+            _cm = pd.crosstab(_y_true.astype(str), _pred.astype(str))
+            st.markdown(_heatmap_table_html(_cm), unsafe_allow_html=True)
+            st.caption('对角线是预测正确的数量，颜色越深表示样本越多；非对角线看最容易混淆的类别。')
 
     if metrics:
         with st.expander(f'指标明细（{len(metrics)} 项）', expanded=False):
             st.dataframe(metrics_frame, hide_index=True)
     if isinstance(data, pd.DataFrame) and not data.empty:
-        with st.expander(f'结果数据预览（前 10 行，共 {len(data)} 行）', expanded=False):
-            st.dataframe(data.head(10))
+        with st.expander(f'结果数据预览（前 10 行，共 {len(data)} 行 × {len(data.columns)} 列）',
+                         expanded=False):
+            st.caption('宽表可横向滚动；下载完整结果数据见下方「导出结果」。')
+            st.dataframe(data.head(10), use_container_width=True)
     if trace_frame is not None:
         with st.expander(f'执行轨迹（{len(trace)} 步）', expanded=False):
-            st.dataframe(trace_frame, hide_index=True)
+            st.dataframe(trace_frame, hide_index=True, use_container_width=True)
 
     run_id = result.get('run_id')
     record = Path(__file__).resolve().parent / 'outputs' / 'runs' / f'{run_id}.json' if run_id else None
-    with st.expander('导出结果（分析报告 / 指标表 / 数据 / 图表 / 轨迹 / 运行记录）', expanded=False,
+    with st.expander('导出结果（指标表 / 数据 / 图表 / 轨迹 / 运行记录）', expanded=False,
                      icon=':material/download:'):
-        report_html = build_report_html(result, explanation)
-        st.download_button('下载完整分析报告（HTML）', report_html.encode('utf-8'),
-                           file_name='分析报告.html', mime='text/html', key=f'{key}_report_html')
+        st.caption('完整 HTML 分析报告已固定在结果顶部；这里提供其他数据文件的单独下载。')
         if metrics:
             st.download_button('下载指标表（CSV）', metrics_frame.to_csv(index=False).encode('utf-8-sig'),
                                file_name='指标.csv', mime='text/csv', key=f'{key}_metrics_csv')
@@ -917,6 +1327,19 @@ def render_compare(result: dict) -> None:
             '差值（B−A）': fmt_delta(row['key'], row['delta']),
         } for row in result['rows']])
         st.dataframe(table, hide_index=True)
+        _deltas = [row['delta'] for row in result['rows'] if row.get('delta') not in (None, 0)]
+        if _deltas:
+            _b_high = sum(1 for d in _deltas if d > 0)
+            _a_high = sum(1 for d in _deltas if d < 0)
+            if _b_high > _a_high:
+                st.caption(f'差值概览：**方案 B 更高**的指标 {_b_high} 项，方案 A 更高 {_a_high} 项；'
+                           '注意「误差类指标越小越好，得分类指标越大越好」。')
+            elif _a_high > _b_high:
+                st.caption(f'差值概览：**方案 A 更高**的指标 {_a_high} 项，方案 B 更高 {_b_high} 项；'
+                           '注意「误差类指标越小越好，得分类指标越大越好」。')
+            else:
+                st.caption(f'差值概览：方案 A 与方案 B 各有 {_a_high} 项更高；'
+                           '注意「误差类指标越小越好，得分类指标越大越好」。')
         if not result['both_ok']:
             st.caption('有一方执行失败，失败侧的数字显示为 —，差值无法计算时同样显示 —。')
 
@@ -989,6 +1412,34 @@ def render_advice(advice: dict, key: str, compact: bool = False) -> None:
             st.rerun()
 
 
+def _upload_template_bytes() -> bytes:
+    """上传面板的示例 CSV：字段简单，下载后可直接改数据练习上传。"""
+    return ('年龄,月收入,城市,是否购买\n20,3000,北京,否\n30,5000,上海,是\n'
+            '40,8000,深圳,是\n25,4200,北京,否\n35,6500,上海,是\n').encode('utf-8')
+
+
+def _preview_badges(preview: pd.DataFrame, target_col: str) -> str:
+    """上传预览的列类型与缺失徽标，帮助用户在入库前确认识别正确。"""
+    badges = []
+    for col in list(preview.columns)[:10]:
+        series = preview[col]
+        missing = int(series.isna().sum())
+        if pd.api.types.is_numeric_dtype(series):
+            cls, kind = 'num', '数值'
+        else:
+            cls, kind = 'text', '文本'
+        label = f'{col} · {kind}'
+        if missing:
+            label += f' · 缺失 {missing}'
+            cls = 'missing'
+        if col == target_col:
+            label += ' · 目标'
+        badges.append(f'<span class="tag-badge {cls}">{html_lib.escape(label)}</span>')
+    if len(preview.columns) > 10:
+        badges.append(f'<span class="tag-badge">另有 {len(preview.columns) - 10} 列</span>')
+    return '<div class="upload-hints">' + ''.join(badges) + '</div>'
+
+
 def render_upload_panel() -> None:
     """主区上传面板：宽屏预览 CSV 前 5 行、推荐目标列与任务类型，确认后入库并自动切换。"""
     with st.container(border=True, key='upload_panel'):
@@ -997,23 +1448,43 @@ def render_upload_panel() -> None:
         if head_right.button('关闭', key='close_upload_panel', use_container_width=True):
             st.session_state.pop('show_upload_panel', None)
             st.rerun()
+        hint_col, tpl_col = st.columns([4, 1.4], vertical_alignment='center')
+        hint_col.markdown(
+            '<div class="upload-hints">'
+            '<span class="hint-chip">CSV 文件</span>'
+            '<span class="hint-chip">UTF-8 / GBK 自动识别</span>'
+            '<span class="hint-chip">首行需表头</span>'
+            '<span class="hint-chip">至少 1 列特征 + 1 列目标</span>'
+            '<span class="hint-chip">同内容自动去重</span></div>',
+            unsafe_allow_html=True)
+        tpl_col.download_button('下载示例 CSV 模板', _upload_template_bytes(),
+                                file_name='上传示例模板.csv', mime='text/csv',
+                                key='upload_template_dl', use_container_width=True)
         upload = st.file_uploader('选择 CSV 文件', type=['csv'], key='csv_upload')
         if upload is None:
             st.caption('选择 CSV 后先预览前 5 行、确认目标列与任务类型，再点「入库」；入库后自动切换到新数据集。')
             return
         content = upload.getvalue()
+        if not content:
+            st.warning('文件内容为空：请检查是否选到了 0 字节文件，或重新导出 CSV 后再上传。')
+            return
         try:
             preview = _preview_frame(content)
         except Exception as exc:
             st.warning(f'预览失败：{exc}')
+            st.caption('请检查：文件是否为 CSV、是否至少有表头一行、编码是否为 UTF-8 或 GBK。')
+            return
+        if preview.empty or preview.shape[1] < 2:
+            st.warning('至少需要 1 列特征与 1 列目标（共 2 列）才能入库；请检查分隔符与表头。')
             return
         cols = list(preview.columns)
+        recommended = cols[-1] if cols else ''
         left, right = st.columns([1.4, 1])
         with left:
-            st.dataframe(preview.head(5), hide_index=True)
+            st.dataframe(preview.head(5), hide_index=True, use_container_width=True)
             st.caption(f'数据预览：前 5 行，共 {len(preview)} 行 × {len(preview.columns)} 列。')
+            st.markdown(_preview_badges(preview, recommended), unsafe_allow_html=True)
         with right:
-            recommended = cols[-1] if cols else ''
             no_target = '（不设目标列，按聚类处理）'
             target_pick = st.selectbox(
                 f'目标列（推荐：{recommended}）', [no_target] + cols, index=len(cols),
@@ -1026,11 +1497,20 @@ def render_upload_panel() -> None:
                 st.caption(f'推荐目标列：`{recommended}`（最后一列，可改）；按当前选择推断任务：**{task_cn}**。')
             else:
                 st.caption(f'不设目标列：导入后按 **{task_cn}** 处理，可做标准化、编码、聚类与画图。')
+            override_labels = ['自动推断', '分类', '回归', '聚类']
+            override_map = {'自动推断': None, '分类': 'classification',
+                            '回归': 'regression', '聚类': 'clustering'}
+            override_label = st.selectbox(
+                '任务类型（可手动覆盖推断）', override_labels, index=0, key='upload_task_type',
+                help='推断不准时可直接指定；不设目标列时固定按聚类处理。')
+            override = override_map[override_label]
             name = st.text_input('数据集名称', value=Path(upload.name).stem, key='upload_name')
             st.caption('入库后会自动切换到这份数据；同内容 CSV 不会重复入库。')
             if st.button('入库', type='primary', key='do_upload', use_container_width=True):
                 try:
-                    record = dataset_manager.save_dataset(content, upload.name, name, target)
+                    record = dataset_manager.save_dataset(
+                        content, upload.name, name, target,
+                        task_type='clustering' if target == '' else override)
                 except ValueError as exc:
                     # 同一份数据重复入库时，直接切到库里已有的那条，避免用户以为没成功
                     found = re.search(r'(u_[0-9a-f]+)', str(exc))
@@ -1045,6 +1525,7 @@ def render_upload_panel() -> None:
                         st.rerun()
                     else:
                         st.warning(f'未能入库：{exc}')
+                        st.caption('请检查列名是否重复、CSV 是否能正常打开；也可先下载示例模板对照格式。')
                 else:
                     st.session_state['pending_dataset_label'] = label_of(record)
                     st.session_state['flash_message'] = (
@@ -1056,28 +1537,13 @@ def render_upload_panel() -> None:
 
 boot()
 
-# 顶部 Hero：品牌标签 + 标题 + 一行副标题；操作说明收进右侧「使用说明」弹层，把首屏留给操作区
-with st.container(key='hero'):
-    head_col, help_col = st.columns([6, 1], vertical_alignment='center')
-    with head_col:
-        st.markdown('<div class="hero-badge">AGENT WORKBENCH · 本地可运行</div>', unsafe_allow_html=True)
-        st.title('基于智能体的数据挖掘自动化工具')
-        st.caption('从意图解析、数据集检索、工具选配到执行解释，本地一站式完成；断网可用，可选接入大模型增强。')
-    with help_col:
-        with st.popover('使用说明', use_container_width=True):
-            st.markdown('**三步上手**')
-            st.write('1. 左侧选数据集，或点「上传 CSV 数据集」先预览并入库。')
-            st.write('2. 顶部选模式：新手用「自然语言」直接说一句话；熟悉后用「手动流程」编排工具。')
-            st.write('3. 点「运行」或「执行流程」，在下方看结论、指标、图表与导出结果。')
-            st.divider()
-            st.caption('本地规则链路不联网；勾选「用大模型解析这句话」时才调用在线接口，失败自动回退本地规则。')
-
-# 内置在前、上传在后：下拉里按来源自然分组
+# 数据集先加载，Hero 的「继续上次任务」、最近任务恢复与下拉选项都依赖同一份映射
 items = sorted(dataset_manager.list_datasets(),
                key=lambda item: 0 if item['source'] == 'builtin' else 1)
 if not items:
     st.error('没有可用数据集，请检查 data 目录或重新初始化。')
     st.stop()
+
 
 def label_of(record: dict) -> str:
     """数据集下拉项的显示文本：前缀标出来源分组，入库后自动切换时复用同一格式。"""
@@ -1088,6 +1554,105 @@ def label_of(record: dict) -> str:
 
 
 labels = {label_of(item): item for item in items}
+history_items = run_history.load_history()
+
+
+def _history_label(entry: dict) -> str | None:
+    """历史任务对应数据集的当前下拉文本；数据集已被删除时返回 None。"""
+    rec = next((it for it in items if it['dataset_id'] == entry.get('dataset_id')), None)
+    return label_of(rec) if rec else None
+
+
+def _restore_history_cb(entry: dict) -> None:
+    """恢复最近任务：切回原数据集，重填步骤链或自然语言，并尽量切回原模式。"""
+    target = _history_label(entry)
+    if not target:
+        st.session_state['flash_message'] = '这条历史任务使用的数据集已不存在，无法恢复。'
+        return
+    st.session_state['pending_dataset_label'] = target
+    st.session_state['pending_restore'] = entry
+    if entry.get('mode') in ('自然语言', '手动流程'):
+        st.session_state['pending_mode'] = entry['mode']
+
+
+# 顶部 Hero：品牌标签 + 标题 + 副标题 + 使用说明/最近任务弹层，保持首屏紧凑
+with st.container(key='hero'):
+    brand_col, help_col, recent_col = st.columns([5, 1, 1], vertical_alignment='center')
+    with brand_col:
+        st.markdown('<div class="hero-badge">AGENT WORKBENCH · 本地可运行 · 断网可用</div>',
+                    unsafe_allow_html=True)
+        st.title('基于智能体的数据挖掘自动化工具')
+        st.caption('从意图解析、数据集检索到工具执行与解释，本地一站式完成；可选大模型增强。')
+    with help_col:
+        with st.popover('使用说明', use_container_width=True):
+            st.markdown('**三步上手**')
+            st.write('1. 左侧选数据集，或点「上传 CSV 数据集」先预览并入库。')
+            st.write('2. 顶部选模式：新手用「自然语言」，熟悉后用「手动流程」编排工具。')
+            st.write('3. 点「运行」或「执行流程」，在下方看结论、指标、图表并导出结果。')
+            st.write('4. 切换到另一数据集时，当前步骤链与结果会清空，并给出确认提示。')
+            st.divider()
+            st.markdown('**常见问题**')
+            st.caption('• 没有网络也能用：本地规则链路不联网；仅勾选大模型时访问在线接口。')
+            st.caption('• 想保留当前流程：先在「流程文件」里下载或保存 JSON。')
+            st.caption('• 出错怎么办：看红色提示里的原因与下一步建议，或点「撤销」恢复上一步。')
+    with recent_col:
+        with st.popover('最近任务', use_container_width=True):
+            if not history_items:
+                st.caption('还没有运行记录。成功或失败的分析任务会保存在 outputs/history.json，最多 15 条。')
+            else:
+                st.caption('最多展示最近 3 条，点击即可恢复数据集、步骤链或文字草稿。')
+                for _idx, _entry in enumerate(history_items[:3]):
+                    _mode_cn = _entry.get('mode', '')
+                    _status_cn = '成功' if _entry.get('status') == 'success' else '失败'
+                    _time = (_entry.get('timestamp') or _entry.get('time') or '')[5:16].replace('T', ' ')
+                    _avail = _history_label(_entry) is not None
+                    st.markdown(
+                        f'<div class="recent-card"><div>'
+                        f'<strong>{html_lib.escape(_short(_entry.get("dataset_name", "未知数据集"), 16))}</strong>'
+                        f'<span class="status-pill {"status-ok" if _entry.get("status") == "success" else "status-err"}">'
+                        f'{_status_cn}</span>'
+                        f'<div class="recent-meta">{html_lib.escape(_mode_cn)} · {html_lib.escape(_time)}</div>'
+                        f'<div class="recent-meta">{html_lib.escape(_short(_entry.get("text", ""), 28))}</div>'
+                        f'</div></div>',
+                        unsafe_allow_html=True)
+                    st.button('恢复这个任务', key=f'recent_restore_{_idx}', use_container_width=True,
+                              disabled=not _avail,
+                              on_click=_restore_history_cb, args=(_entry,))
+                    if not _avail:
+                        st.caption('原数据集已删除，无法恢复。')
+
+    if not st.session_state.get('guide_dismissed'):
+        guide_col, dismiss_col = st.columns([9, 1], vertical_alignment='center')
+        guide_col.markdown(
+            '<div class="guide-strip">'
+            '<span class="guide-step"><span class="guide-num">1</span>左侧选数据集或上传 CSV</span>'
+            '<span class="guide-step"><span class="guide-num">2</span>顶部选自然语言 / 手动流程</span>'
+            '<span class="guide-step"><span class="guide-num">3</span>说一句话或编排步骤后运行</span>'
+            '<span class="guide-note">首次运行成功后自动收起</span></div>',
+            unsafe_allow_html=True)
+        dismiss_col.button('收起', key='dismiss_guide', use_container_width=False,
+                           on_click=_dismiss_guide_cb)
+
+    if history_items:
+        _last = history_items[0]
+        if _history_label(_last) is not None:
+            _last_status = '成功' if _last.get('status') == 'success' else '失败'
+            st.button(
+                f"继续上次任务：{_short(_last.get('dataset_name', '未知数据集'), 14)}"
+                f" · {_last.get('mode', '')} · {_last_status}",
+                key='continue_last_task', use_container_width=True, icon=':material/history:',
+                on_click=_restore_history_cb, args=(_last,),
+                help='恢复上一次运行的数据集、步骤链或自然语言文字，不会自动重新运行。')
+
+# URL 里的 ds 参数只在会话首次打开时回填，之后以用户选择为准
+try:
+    _qp_ds = st.query_params.get('ds')
+    if _qp_ds and 'dataset_label' not in st.session_state:
+        _match = next((lbl for lbl, it in labels.items() if it['dataset_id'] == _qp_ds), None)
+        if _match:
+            st.session_state['dataset_label'] = _match
+except Exception:
+    pass
 
 # 入库后的自动切换与提示：必须在 selectbox 实例化之前写入 widget 状态，
 # 否则 Streamlit 会抛 "cannot be set after the widget is instantiated"
@@ -1103,7 +1668,27 @@ flash_message = st.session_state.pop('flash_message', None)
 if st.session_state.get('show_upload_panel'):
     render_upload_panel()
 
-chosen_label = st.sidebar.selectbox('数据集', list(labels.keys()), key='dataset_label')
+
+def _dataset_pick_changed() -> None:
+    """下拉切换数据集时，如已有流程/结果先回弹原选项并请求确认，避免误清空。"""
+    new_label = st.session_state.get('dataset_label')
+    new_item = labels.get(new_label)
+    old_id = st.session_state.get('active_dataset_id')
+    if new_item and old_id and new_item['dataset_id'] != old_id and _has_work_content():
+        prev_label = st.session_state.get('_active_dataset_label')
+        if prev_label in labels:
+            st.session_state['dataset_label'] = prev_label
+        st.session_state['pending_switch_label'] = new_label
+        st.session_state['confirm_switch_dataset'] = True
+    else:
+        st.session_state.pop('confirm_switch_dataset', None)
+        st.session_state.pop('pending_switch_label', None)
+
+
+st.sidebar.markdown('<div class="side-title">数据</div>', unsafe_allow_html=True)
+chosen_label = st.sidebar.selectbox(
+    '数据集', list(labels.keys()), key='dataset_label', on_change=_dataset_pick_changed,
+    help='下拉项按「[内置]/[上传] · 名称 · 任务类型 · 行列数」展示；完整名称见侧栏当前数据集说明。')
 meta = labels[chosen_label]
 dataset_id = meta['dataset_id']
 
@@ -1112,45 +1697,76 @@ switched_dataset = False
 if st.session_state.get('active_dataset_id') != dataset_id:
     switched_dataset = st.session_state.get('active_dataset_id') is not None
     st.session_state['active_dataset_id'] = dataset_id
+    st.session_state['_active_dataset_label'] = chosen_label
     if switched_dataset:
         reset_page_state()
         # 入库/重命名已经带了更具体的提示，就不要用通用「已切换」把它盖掉
         if not flash_message:
             flash_message = (f"已切换到「{dataset_manager.display_name(meta)}」："
                              f"上一个数据集的步骤链与结果已清空。")
+    st.session_state.pop('confirm_switch_dataset', None)
+    st.session_state.pop('pending_switch_label', None)
+_set_query_state('ds', dataset_id)
 
 df = _load_frame(dataset_id, meta.get('checksum', ''))
+
+# 从历史任务恢复：在这里（radio/textarea 实例化之前）写回状态
+_pending_restore = st.session_state.pop('pending_restore', None)
+if _pending_restore:
+    _entry = _pending_restore
+    if _entry.get('mode') in ('自然语言', '手动流程'):
+        st.session_state['mode'] = _entry['mode']
+    _text = _entry.get('text', '')
+    st.session_state['nl_text'] = _text
+    st.session_state['last_nl_text'] = _text
+    _steps = _entry.get('steps') or []
+    st.session_state['steps'] = [{'tool_id': s['tool_id'], 'params': dict(s.get('params', {}))}
+                                 for s in _steps if isinstance(s, dict) and s.get('tool_id')]
+    st.session_state['manual_result'] = None
+    st.session_state['agent_result'] = None
+    st.session_state['plan_reasons'] = None
+    st.session_state['editing_step'] = None
+    _kind = '步骤链' if _entry.get('mode') == '手动流程' else '文字草稿'
+    flash_message = (f"已恢复上次任务：{_short(_entry.get('dataset_name', ''), 14)} · "
+                     f"{_entry.get('mode', '')}（{_kind}），点运行即可重新执行。")
 
 with st.sidebar:
     if flash_message:
         st.toast(flash_message)
-    has_content = bool(st.session_state.get('steps') or st.session_state.get('manual_result')
-                       or st.session_state.get('agent_result'))
-    if st.session_state.get('confirm_reset'):
-        st.warning('确认清空当前步骤链与结果？数据集选择会保留。')
-        col_yes, col_no = st.columns(2)
-        if col_yes.button('确认重置', key='confirm_reset_yes', use_container_width=True):
-            reset_page_state()
-            st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
-            st.rerun()
-        if col_no.button('取消', key='confirm_reset_no', use_container_width=True):
-            st.session_state.pop('confirm_reset', None)
-            st.rerun()
-    elif st.button('重置当前流程', key='sidebar_reset', use_container_width=True,
-                   icon=':material/restart_alt:',
-                   help='清空步骤链、工具参数与上一次结果，回到干净状态；数据集选择保留。'):
-        if has_content:
-            st.session_state['confirm_reset'] = True
-        else:
-            reset_page_state()
-            st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
-        st.rerun()
+    st.markdown(
+        f'<div class="recent-meta">当前数据集：'
+        f'<strong>{html_lib.escape(dataset_manager.display_name(meta))}</strong></div>',
+        unsafe_allow_html=True)
+    _query = st.text_input('快速查找（Ctrl/Cmd+K）', key='quick_search',
+                           placeholder='搜工具 / 数据集 / 历史任务').strip()
+    if _query:
+        _q = _query.lower()
+        _tool_hits = [t for t in list_tools() if _q in f'{t.tool_id} {t.name} {t.description}'.lower()][:4]
+        _dataset_hits = [it for it in items
+                         if _q in f"{it['name']} {it['dataset_id']} {it['task_type']}".lower()][:3]
+        _history_hits = [hit for hit in history_items
+                         if _q in f"{hit.get('dataset_name', '')} {hit.get('text', '')}".lower()][:3]
+        if _tool_hits:
+            st.caption('工具（到「手动流程」按编号搜索）')
+            st.markdown('\n'.join(f'- `{t.tool_id}` {t.name}' for t in _tool_hits))
+        if _dataset_hits:
+            st.caption('数据集（在左侧下拉切换）')
+            st.markdown('\n'.join(f"- {_short(it['name'], 22)} · {TASK_LABEL.get(it['task_type'], it['task_type'])}"
+                                  for it in _dataset_hits))
+        if _history_hits:
+            st.caption('历史任务（在顶部「最近任务」恢复）')
+            st.markdown('\n'.join(f"- {_short(hit.get('dataset_name', ''), 16)} · "
+                                  f"{_short(hit.get('text', ''), 24)}" for hit in _history_hits))
+        if not (_tool_hits or _dataset_hits or _history_hits):
+            st.caption('没有找到匹配项，换个关键词试试（如「分类」「缺失」「T05」）。')
+
+    st.markdown('<div class="side-title">操作</div>', unsafe_allow_html=True)
     if st.button('上传 CSV 数据集', key='sidebar_upload', use_container_width=True,
                  icon=':material/upload_file:',
                  help='打开主区上传面板：预览前 5 行、确认目标列与任务类型后入库。'):
         st.session_state['show_upload_panel'] = not st.session_state.get('show_upload_panel', False)
         st.rerun()
-    st.divider()
+    st.markdown('<div class="side-title">管理</div>', unsafe_allow_html=True)
     with st.expander('管理数据集'):
         uploads = [item for item in items if item['source'] == 'upload']
         st.caption(f'内置数据集 {len(items) - len(uploads)} 份（只读，不可删除），上传数据集 {len(uploads)} 份。')
@@ -1174,6 +1790,11 @@ with st.sidebar:
                     st.session_state['manual_result'] = None
                     st.session_state['agent_result'] = None
                     st.rerun()
+            if record['dataset_id'] == dataset_id:
+                st.warning('这份数据正在使用中：删除后会自动切到下拉列表里的第一份数据，并清空当前流程与结果。')
+            _hist_uses = sum(1 for hit in history_items if hit.get('dataset_id') == record['dataset_id'])
+            if _hist_uses:
+                st.caption(f'历史记录里有 {_hist_uses} 条引用这份数据，删除后这些记录将无法恢复。')
             confirm = st.checkbox('我确认删除这份数据（连同对应 CSV 文件）',
                                   key=f"confirm_del_{record['dataset_id']}")
             if col_d.button('删除', disabled=not confirm):
@@ -1183,28 +1804,139 @@ with st.sidebar:
                     st.session_state['agent_result'] = None
                     st.session_state['flash_message'] = f"已删除：{dataset_manager.display_name(record)}"
                     st.rerun()
-    st.divider()
     st.caption('当前数据集概况')
     st.markdown(_dataset_chips(df, meta), unsafe_allow_html=True)
+    st.markdown('<div class="side-title">维护</div>', unsafe_allow_html=True)
+    # 重置放在侧栏最底部，降低误触；有流程/结果时二次确认，并保留一次撤销窗口
+    if st.session_state.get('confirm_reset'):
+        st.warning('确认清空当前步骤链与结果？数据集选择会保留。')
+        col_yes, col_no = st.columns(2)
+        if col_yes.button('确认重置', key='confirm_reset_yes', use_container_width=True):
+            _payload = _capture_page_state()
+            reset_page_state()
+            _push_undo('已清空当前步骤链与结果', _payload)
+            st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
+            st.rerun()
+        if col_no.button('取消', key='confirm_reset_no', use_container_width=True):
+            st.session_state.pop('confirm_reset', None)
+            st.rerun()
+    elif st.button('重置当前流程', key='sidebar_reset', use_container_width=True,
+                   icon=':material/restart_alt:',
+                   help='清空步骤链、工具参数与上一次结果，回到干净状态；数据集选择保留。'):
+        if _has_work_content():
+            st.session_state['confirm_reset'] = True
+        else:
+            reset_page_state()
+            st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
+        st.rerun()
 
 # 主区顶部显眼位置切模式；按钮请求切换时先写回 widget 状态，再实例化 radio
 pending_mode = st.session_state.pop('pending_mode', None)
 if pending_mode:
     st.session_state['mode'] = pending_mode
+_prev_mode = st.session_state.get('last_mode')
 with st.container(border=True, key='mode_bar'):
-    mode_col, info_col = st.columns([1.15, 2], vertical_alignment='center')
+    mode_col, info_col, switch_col = st.columns([1.15, 2.1, 0.75], vertical_alignment='center')
     with mode_col:
         mode = st.radio('工作模式', ['自然语言', '手动流程'], horizontal=True, key='mode',
                         help='新手推荐「自然语言」：说一句话自动完成；'
                              '「手动流程」可以自己挑选和编排每个工具。')
+        st.markdown('<div class="mode-subhint">自然语言 = 一句话自动完成；手动流程 = 自己挑工具、调参数。</div>',
+                    unsafe_allow_html=True)
     with info_col:
         _task_cn = TASK_LABEL.get(meta['task_type'], meta['task_type'])
+        _source_cn = '内置' if meta['source'] == 'builtin' else '上传'
+        if (st.session_state.get('manual_result') or {}).get('status') == 'success' or \
+                (st.session_state.get('agent_result') or {}).get('status') == 'success':
+            _status_cls, _status_text = 'status-ok', '最近成功'
+        elif (st.session_state.get('manual_result') or {}).get('status') == 'error' or \
+                (st.session_state.get('agent_result') or {}).get('status') == 'error':
+            _status_cls, _status_text = 'status-err', '最近失败'
+        elif st.session_state.get('steps'):
+            _status_cls, _status_text = 'status-idle', f"已编排 {len(st.session_state['steps'])} 步"
+        elif st.session_state.get('nl_text', '').strip():
+            _status_cls, _status_text = 'status-idle', '草稿待运行'
+        else:
+            _status_cls, _status_text = 'status-idle', '未运行'
         st.markdown(
             f'<div class="mode-context"><span>当前数据集</span>'
-            f'<strong>{html_lib.escape(dataset_manager.display_name(meta))}</strong>'
+            f'<strong>{html_lib.escape(_short(dataset_manager.display_name(meta), 20))}</strong>'
+            f'<span class="ctx-tag">{_source_cn}</span>'
             f'<span class="ctx-tag">{_task_cn}</span>'
-            f'<span class="ctx-meta">{meta["n_samples"]} 行 × {meta["n_features"]} 特征</span></div>',
+            f'<span class="status-pill {_status_cls}">{_status_text}</span></div>',
             unsafe_allow_html=True)
+    with switch_col:
+        with st.popover('切换', icon=':material/swap_horiz:', use_container_width=True):
+            st.caption('快速切换数据集；不做任务也能找回最近记录。')
+            quick_choice = st.selectbox('选择数据集', list(labels.keys()), key='quick_dataset_pick')
+            if st.button('切换数据集', key='quick_switch_btn', use_container_width=True):
+                if quick_choice != chosen_label:
+                    if _has_work_content():
+                        st.session_state['pending_switch_label'] = quick_choice
+                        st.session_state['confirm_switch_dataset'] = True
+                    else:
+                        st.session_state['pending_dataset_label'] = quick_choice
+                    st.rerun()
+                st.caption('已经是当前数据集。')
+
+_mode_switched = bool(_prev_mode and _prev_mode != mode)
+if _mode_switched and _has_work_content():
+    st.toast(f'已切换到「{mode}」：步骤链与上次结果已保留。')
+st.session_state['last_mode'] = mode
+_set_query_state('mode', mode)
+
+# 切换数据集前的二次确认条：确认后才真正清空流程与结果
+if st.session_state.get('confirm_switch_dataset'):
+    _target_lbl = st.session_state.get('pending_switch_label')
+    _target_meta = labels.get(_target_lbl)
+    if _target_meta:
+        with st.container(key='switch_confirm'):
+            st.warning(
+                f"切换到「{dataset_manager.display_name(_target_meta)}」会清空当前步骤链、结果与文字草稿。"
+                "需要保留的话，先取消并在「流程文件」里下载 JSON。")
+            _c_yes, _c_no = st.columns(2)
+            if _c_yes.button('确认切换', key='confirm_switch_yes', use_container_width=True, type='primary'):
+                st.session_state['pending_dataset_label'] = _target_lbl
+                st.session_state['flash_message'] = (
+                    f"已切换到「{dataset_manager.display_name(_target_meta)}」："
+                    "上一个数据集的步骤链与结果已清空。")
+                st.session_state.pop('confirm_switch_dataset', None)
+                st.session_state.pop('pending_switch_label', None)
+                st.rerun()
+            if _c_no.button('取消切换', key='confirm_switch_no', use_container_width=True):
+                st.session_state.pop('confirm_switch_dataset', None)
+                st.session_state.pop('pending_switch_label', None)
+                st.rerun()
+    else:
+        st.session_state.pop('confirm_switch_dataset', None)
+
+# 删除/清空步骤后的撤销窗口：只保留最近一次操作
+_undo = st.session_state.get('undo_action')
+if _undo:
+    _u_cols = st.columns([5, 1, 1], vertical_alignment='center')
+    _u_cols[0].markdown(f'<div class="undo-strip">{html_lib.escape(_undo["message"])}</div>',
+                        unsafe_allow_html=True)
+    if _u_cols[1].button('撤销', key='undo_btn', use_container_width=True):
+        for _k, _v in _undo['payload'].items():
+            st.session_state[_k] = _v
+        st.session_state['undo_action'] = None
+        st.session_state['confirm_clear_steps'] = False
+        st.session_state['confirm_reset'] = None
+        st.session_state['editing_step'] = None
+        st.session_state['flash_message'] = '已撤销上一步操作。'
+        st.rerun()
+    if _u_cols[2].button('忽略', key='undo_dismiss', use_container_width=True):
+        st.session_state['undo_action'] = None
+        st.rerun()
+
+# 模式切换（自然语言 ↔ 手动流程）时保留滚动位置，减少跳回顶部的割裂感
+_ux_script(
+    "try{var d=window.parent.document;var s=d.querySelector('section[data-testid=\"stMain\"]');"
+    "if(s){if(!s.__amScrollBound){s.__amScrollBound=true;"
+    "s.addEventListener('scroll',function(){try{sessionStorage.setItem('am_scroll',String(s.scrollTop));}catch(e){}},{passive:true});}"
+    f"if({'true' if _mode_switched else 'false'}){{setTimeout(function(){{"
+    "var v=sessionStorage.getItem('am_scroll');if(v!==null){s.scrollTop=Number(v)||0;}},280);}}}}"
+    "}catch(e){}")
 
 if mode == '手动流程':
     manual_advice = get_advice(meta, [s['tool_id'] for s in st.session_state['steps']])
@@ -1237,8 +1969,16 @@ if mode == '手动流程':
                 st.caption(next_step['why'])
             st.caption('顺序建议：先「① 准备数据」→ 再「② 分类」/「③ 回归」/「④ 聚类」→ 接着「⑤ 评估」→ 最后「⑥ 画图」。'
                        '不知道怎么选？直接点右侧「一键填入推荐流程」。')
+            _tool_q = st.text_input('搜索工具（编号或名称）', key='manual_tool_search',
+                                    placeholder='例如：缺失、标准化、T05').strip()
             category = st.selectbox('工具类别（按流程顺序排列）', list(CATEGORY_OPTIONS.keys()))
-            tools = list_tools(CATEGORY_OPTIONS[category])
+            if _tool_q:
+                _q_low = _tool_q.lower()
+                tools = [t for t in list_tools()
+                         if _q_low in f'{t.tool_id} {t.name} {t.description}'.lower()]
+                st.caption(f'当前在全部分类中搜索「{_tool_q}」，找到 {len(tools)} 个工具；清空搜索恢复按分类筛选。')
+            else:
+                tools = list_tools(CATEGORY_OPTIONS[category])
             tool_labels = {f'{t.tool_id} {t.name}': t for t in tools}
             tool_pick = st.selectbox('具体工具', list(tool_labels.keys()) if tools else ['无'],
                                      help='显示「编号 + 名称」；选中后下方有白话说明与参数，选好点「加入步骤」。')
@@ -1249,6 +1989,10 @@ if mode == '手动流程':
                     st.caption(f'**工具说明**：{spec.description}')
                     if spec.tool_id in TOOL_PLAIN:
                         st.caption(f'**什么时候用**：{TOOL_PLAIN[spec.tool_id]}')
+                    _cat_label = next((k for k, v in CATEGORY_OPTIONS.items() if v == spec.category), '')
+                    _outs = '、'.join(OUTPUT_CN.get(x, x) for x in spec.outputs) or '无额外输出'
+                    st.caption(f'**输入**：{INPUT_CN.get(spec.inputs, spec.inputs)} ｜ '
+                               f'**输出**：{_outs} ｜ **建议位置**：{_cat_label or "按需加入"}')
                 params = {}
                 advanced_params = []
                 for param in spec.params:
@@ -1264,20 +2008,30 @@ if mode == '手动流程':
                     st.session_state['steps'].append({'tool_id': spec.tool_id, 'params': params})
                     st.success(f'已加入 {spec.name}（{spec.tool_id}）')
             st.divider()
-            st.subheader('流程文件')
-            flow_path = st.text_input('保存路径', value='outputs/flow.json')
-            if st.button('保存当前流程'):
-                pipe = Pipeline(dataset_id, st.session_state['steps'])
-                st.success(f'已保存到 {pipe.save(flow_path)}')
-            current_flow = json.dumps(Pipeline(dataset_id, st.session_state['steps']).to_dict(),
-                                      ensure_ascii=False, indent=2).encode('utf-8')
-            st.download_button('下载当前流程 JSON', current_flow, file_name='flow.json',
-                               mime='application/json', disabled=not st.session_state['steps'])
-            flow_file = st.file_uploader('加载流程 JSON', type=['json'])
-            if flow_file is not None and st.button('加载'):
-                data = json.loads(flow_file.getvalue().decode('utf-8'))
-                st.session_state['steps'] = data.get('steps', [])
-                st.success('已加载流程')
+            with st.expander('流程文件（保存 / 下载 / 加载）', expanded=False,
+                             icon=':material/folder_open:'):
+                st.caption('把当前步骤链保存为 JSON 方便复现实验；也可以加载之前保存的流程继续修改。')
+                flow_path = st.text_input('保存路径', value='outputs/flow.json')
+                if st.button('保存当前流程'):
+                    pipe = Pipeline(dataset_id, st.session_state['steps'])
+                    st.success(f'已保存到 {pipe.save(flow_path)}')
+                current_flow = json.dumps(Pipeline(dataset_id, st.session_state['steps']).to_dict(),
+                                          ensure_ascii=False, indent=2).encode('utf-8')
+                st.download_button('下载当前流程 JSON', current_flow, file_name='flow.json',
+                                   mime='application/json', disabled=not st.session_state['steps'])
+                flow_file = st.file_uploader('加载流程 JSON', type=['json'])
+                if flow_file is not None and st.button('加载'):
+                    try:
+                        data = json.loads(flow_file.getvalue().decode('utf-8'))
+                        loaded_steps = data.get('steps', [])
+                        if not isinstance(loaded_steps, list):
+                            raise ValueError('JSON 里的 steps 不是列表')
+                        st.session_state['steps'] = loaded_steps
+                        st.session_state['plan_reasons'] = None
+                        st.session_state['manual_result'] = None
+                        st.success('已加载流程')
+                    except Exception as exc:
+                        st.warning(f'加载失败：{exc}。请确认选择的是本工具导出的 flow.json。')
 
     with right:
         with st.container(key='manual_steps_panel'):
@@ -1294,14 +2048,75 @@ if mode == '手动流程':
                 st.session_state['flash_step_message'] = (
                     f'已删除第 {index + 1} 步：{get_spec(removed["tool_id"]).name}（{removed["tool_id"]}）')
 
+            def _push_steps_undo(message: str) -> None:
+                """记录步骤链操作前的状态，供顶部「撤销」恢复。"""
+                _push_undo(message, _capture_page_state())
+
             if steps:
-                rows = []
-                for index, step in enumerate(steps, start=1):
+                st.caption('每张卡片是一步：可上移 / 下移 / 原地编辑参数 / 删除；改动后都可在顶部撤销。')
+                for index, step in enumerate(list(steps)):
                     spec = get_spec(step['tool_id'])
-                    rows.append({'序号': f'第 {index} 步', '工具': spec.name, '编号': spec.tool_id,
-                                 '这一步做什么': TOOL_PLAIN.get(spec.tool_id, ''),
-                                 '参数': cn_params(spec.tool_id, step['params'])})
-                st.dataframe(pd.DataFrame(rows), hide_index=True)
+                    with st.container(border=True, key=f'step_card_{index}'):
+                        card_head, card_badge = st.columns([5, 1], vertical_alignment='center')
+                        card_head.markdown(
+                            f'<div class="step-card-title"><span class="step-index">第 {index + 1} 步</span>'
+                            f'<strong>{html_lib.escape(spec.name)}</strong>'
+                            f'<code>{spec.tool_id}</code></div>', unsafe_allow_html=True)
+                        card_badge.markdown(
+                            f'<div style="text-align:right"><span class="step-badge">{spec.priority}</span></div>',
+                            unsafe_allow_html=True)
+                        st.caption(TOOL_PLAIN.get(spec.tool_id, spec.description))
+                        st.caption(f'**参数**：{cn_params(spec.tool_id, step["params"])}')
+                        act_up, act_down, act_edit, act_del = st.columns(4)
+                        if act_up.button('上移', key=f'move_up_{index}', disabled=index == 0,
+                                         use_container_width=True):
+                            _push_steps_undo(f'已上移第 {index + 1} 步')
+                            steps[index - 1], steps[index] = steps[index], steps[index - 1]
+                            st.session_state['editing_step'] = None
+                            st.rerun()
+                        if act_down.button('下移', key=f'move_down_{index}', disabled=index == len(steps) - 1,
+                                           use_container_width=True):
+                            _push_steps_undo(f'已下移第 {index + 1} 步')
+                            steps[index + 1], steps[index] = steps[index], steps[index + 1]
+                            st.session_state['editing_step'] = None
+                            st.rerun()
+                        if act_edit.button('编辑' if st.session_state.get('editing_step') != index else '收起编辑',
+                                           key=f'edit_step_{index}', use_container_width=True):
+                            for _edit_key in [k for k in list(st.session_state.keys())
+                                              if k.startswith(f'edit_{index}_')]:
+                                st.session_state.pop(_edit_key, None)
+                            st.session_state['editing_step'] = (
+                                None if st.session_state.get('editing_step') == index else index)
+                            st.rerun()
+                        if act_del.button(f'删第 {index + 1} 步', key=f'del_step_{index}',
+                                          help=f'删除第 {index + 1} 步：{spec.name}（{spec.tool_id}）',
+                                          use_container_width=True):
+                            _push_steps_undo(f'已删除第 {index + 1} 步：{spec.name}（{spec.tool_id}）')
+                            remove_step(index)
+                            st.session_state['editing_step'] = None
+                            st.rerun()
+                        if st.session_state.get('editing_step') == index:
+                            with st.container(key=f'edit_step_box_{index}'):
+                                st.caption('原地修改参数：保存后只替换这一步，其它步骤保持不变。')
+                                edit_params = {}
+                                for param in spec.params:
+                                    edit_params[param.name] = _render_param_widget(
+                                        param, spec, meta, df, key_prefix=f'edit_{index}_',
+                                        current_params=step.get('params', {}))
+                                save_col, cancel_col = st.columns(2)
+                                if save_col.button('保存修改', key=f'save_edit_{index}', type='primary',
+                                                   use_container_width=True):
+                                    _push_steps_undo(f'已更新第 {index + 1} 步参数')
+                                    st.session_state['steps'][index] = {
+                                        'tool_id': step['tool_id'], 'params': edit_params}
+                                    st.session_state['editing_step'] = None
+                                    st.session_state['flash_step_message'] = (
+                                        f'已更新第 {index + 1} 步：{spec.name}（{spec.tool_id}）的参数')
+                                    st.rerun()
+                                if cancel_col.button('取消修改', key=f'cancel_edit_{index}',
+                                                     use_container_width=True):
+                                    st.session_state['editing_step'] = None
+                                    st.rerun()
             else:
                 with st.container(border=True, key='empty_steps'):
                     st.markdown('**还没有步骤**')
@@ -1334,38 +2149,60 @@ if mode == '手动流程':
                 if st.button('＋ 加一步交叉验证（看指标稳不稳）', disabled=has_cv, help=cv_help):
                     # 按钮点击后到 rerun 之间仍可能被连点，追加前再判一次，保证最多一条
                     if not any(step['tool_id'] == 'T25' for step in st.session_state['steps']):
+                        _push_steps_undo('已加入交叉验证步骤')
                         st.session_state['steps'].append(
                             {'tool_id': 'T25', 'params': {'algo': 'T10', 'folds': 5,
                                                           'stratify': True, 'random_state': 42}})
                     st.rerun()
             if steps:
-                st.caption('删除单步：点对应按钮即可；「清空步骤」会删除全部。')
-                delete_cols = st.columns(min(len(steps), 6))
-                for index, step in enumerate(steps):
-                    spec = get_spec(step['tool_id'])
-                    if delete_cols[index % len(delete_cols)].button(
-                            f'删第 {index + 1} 步', key=f'del_step_{index}',
-                            help=f'删除第 {index + 1} 步：{spec.name}（{spec.tool_id}）'):
-                        remove_step(index)
-                        st.rerun()
+                _precheck_missing = _needed_preprocess_steps(df, meta, st.session_state['steps'])
+                if _precheck_missing:
+                    _pre_names = ' + '.join(
+                        f"{get_spec(s['tool_id']).name}（{s['tool_id']}）" for s in _precheck_missing)
+                    st.caption(f'执行前预检：当前数据还缺 {_pre_names}；直接执行可能报错，'
+                               '失败后也可点「自动补齐预处理并重新执行」。')
                 col_rec, col_clear, col_run = st.columns([1.6, 1, 1])
                 if col_rec.button('一键填入推荐流程', help='按当前数据集的任务类型，重新生成完整推荐步骤链'):
                     plan = _recommended_plan(meta)
                     if plan['supported']:
+                        _push_steps_undo('已填入推荐流程')
                         st.session_state['steps'] = [
                             {'tool_id': s['tool_id'], 'params': dict(s['params'])} for s in plan['steps']]
                         st.session_state['plan_reasons'] = plan['reasons']
                         st.session_state['manual_result'] = None
+                        st.session_state['editing_step'] = None
                         st.rerun()
                     else:
                         st.session_state['plan_reasons'] = plan['reasons']
                         st.warning(plan['reasons'][0] + '。可以改用聚类或画图工具分析这份数据。')
                 if col_clear.button('清空步骤'):
-                    st.session_state['steps'] = []
-                    st.session_state['plan_reasons'] = None
-                    st.rerun()
+                    if st.session_state.get('confirm_clear_steps'):
+                        _push_steps_undo('已清空全部步骤')
+                        st.session_state['steps'] = []
+                        st.session_state['plan_reasons'] = None
+                        st.session_state['confirm_clear_steps'] = False
+                        st.session_state['editing_step'] = None
+                        st.rerun()
+                    else:
+                        st.session_state['confirm_clear_steps'] = True
+                        st.rerun()
                 if col_run.button('执行流程', type='primary'):
+                    # 执行过程由 _run_manual_pipeline 内的 st.status 显示进度与耗时；
+                    # 不阻止缺预处理的执行，确保失败后能给出「自动补齐」的修复路径
                     st.session_state['manual_result'] = _run_manual_pipeline(dataset_id, steps)
+                if st.session_state.get('confirm_clear_steps'):
+                    st.warning('确认清空全部步骤？清空后可在上方撤销窗口恢复。')
+                    cc_yes, cc_no = st.columns(2)
+                    if cc_yes.button('确认清空', key='confirm_clear_yes', use_container_width=True):
+                        _push_steps_undo('已清空全部步骤')
+                        st.session_state['steps'] = []
+                        st.session_state['plan_reasons'] = None
+                        st.session_state['confirm_clear_steps'] = False
+                        st.session_state['editing_step'] = None
+                        st.rerun()
+                    if cc_no.button('取消清空', key='confirm_clear_no', use_container_width=True):
+                        st.session_state['confirm_clear_steps'] = False
+                        st.rerun()
             reasons = st.session_state.get('plan_reasons')
             if reasons:
                 with st.expander('推荐流程的理由（每一步为什么这么排）', expanded=False):
@@ -1379,6 +2216,7 @@ if mode == '手动流程':
                     names = ' + '.join(f"{get_spec(s['tool_id']).name}（{s['tool_id']}）" for s in missing_steps)
                     st.warning(f'这份数据还缺预处理：{names}。可以一键补到步骤链最前面并重新执行。')
                     if st.button('自动补齐预处理并重新执行', type='primary', key='auto_fix_preprocess'):
+                        _push_undo('已在最前面补齐预处理步骤', _capture_page_state())
                         st.session_state['steps'] = missing_steps + st.session_state['steps']
                         st.session_state['manual_result'] = _run_manual_pipeline(
                             dataset_id, st.session_state['steps'])
@@ -1398,9 +2236,11 @@ if mode == '手动流程':
         col_save_a, col_save_b = st.columns(2)
         if col_save_a.button('把当前步骤链存为方案 A', disabled=not st.session_state['steps'], key='save_branch_a'):
             st.session_state['branch_a'] = _snapshot(st.session_state['steps'])
+            st.session_state['flash_step_message'] = '已把当前步骤链存为方案 A'
             st.rerun()
         if col_save_b.button('把当前步骤链存为方案 B', disabled=not st.session_state['steps'], key='save_branch_b'):
             st.session_state['branch_b'] = _snapshot(st.session_state['steps'])
+            st.session_state['flash_step_message'] = '已把当前步骤链存为方案 B'
             st.rerun()
 
         for label, state_key in (('A', 'branch_a'), ('B', 'branch_b')):
@@ -1433,7 +2273,8 @@ else:
         examples: list[tuple[str, str]] = []
         seen_sentences: set[str] = set()
         for index, sentence in enumerate((picked_advice.get('sentences') or [])[:2], start=1):
-            examples.append((f'当前数据推荐 {index}', sentence))
+            # 胶囊上直接露出真实问句摘要，同时保留「当前数据推荐」前缀方便测试与用户识别
+            examples.append((f'当前数据推荐 {index} · {_short(sentence, 12)}', sentence))
             seen_sentences.add(sentence)
         for label, sentence in (('鸢尾花聚类', '把鸢尾花分成 3 类，看看每一类长什么样'),
                                 ('手写数字降维聚类', '手写数字降成两维再聚类，画出来')):
@@ -1448,6 +2289,7 @@ else:
         if picked_example:
             st.session_state['nl_text'] = example_map[picked_example]
             st.session_state['pending_nl_run'] = True
+            st.session_state['focus_nl_input'] = False
             st.session_state['reset_example_pill'] = True
             st.rerun()
 
@@ -1456,8 +2298,33 @@ else:
             st.caption('这里分析的是左侧「数据集」下拉里选中的那份；下面这句话里点名其他数据集时，按句子里的来。')
             render_advice(picked_advice, 'nl')
 
-        text = st.text_area('任务描述', key='nl_text', height=90,
-                            help='一句话说清：用哪个数据集、做什么（分类/聚类/画图）、想要什么结果（指标或图）。')
+        text = st.text_area(
+            '任务描述', key='nl_text', height=100,
+            placeholder='例如：对这份数据做分类，看看准确率、精确率和召回率',
+            help='一句话说清：用哪个数据集、做什么（分类/回归/聚类/画图）、想要什么结果（指标或图）。')
+        with st.container(key='nl_hint_row'):
+            _hint_col, _clear_col = st.columns([5, 1], vertical_alignment='center')
+            _draft_label = f'草稿 · {len(text.strip())} 字' if text.strip() else '等待输入'
+            _hint_col.markdown(
+                f'<div class="hint-row"><span class="draft-badge">{_draft_label}</span>'
+                '<span>结构：数据集 + 任务 + 想要的结果；支持 Ctrl/Cmd + Enter 直接运行。</span></div>',
+                unsafe_allow_html=True)
+            _clear_col.button('清空并重写', key='clear_nl_btn', use_container_width=True,
+                              on_click=_clear_nl_cb, help='清空输入框与当前结果，并把光标放回输入框。')
+        if text.strip():
+            _preview = executor.preview_plan(text, dataset_id)
+            if _preview.get('supported'):
+                _preview_names = html_lib.escape(_preview.get('step_names', ''))
+                _preview_task = html_lib.escape(_preview.get('task_cn', ''))
+                _preview_sec = _preview.get('estimated_seconds')
+                st.markdown(
+                    f'<div class="preview-strip"><strong>执行预演（本地规则，不联网、不执行）</strong>：'
+                    f'{_preview_names}'
+                    f'<span class="recent-meta">识别任务：{_preview_task} · 预计约 {_preview_sec} 秒；'
+                    f'实际执行时可勾选大模型重新解析。</span></div>', unsafe_allow_html=True)
+            else:
+                st.caption(f"执行预演：{_preview.get('reason', '当前说法无法直接映射到工具链，')}"
+                           '可以换个更具体的说法，或改用「手动流程」。')
 
         llm_ready = llm.available()
         col_run, col_settings = st.columns([1, 4])
@@ -1467,6 +2334,7 @@ else:
                 force_dataset = st.checkbox('强制使用左侧选中的数据集', value=False, key='force_dataset',
                                             help='勾选后忽略你话里提到的数据集，直接用左侧选中的这份。')
                 use_llm = st.checkbox('用大模型解析这句话', value=llm_ready, key='use_llm_toggle',
+                                      disabled=not llm_ready,
                                       help='需要在项目根目录的配置文件里填好接口密钥、接口地址与模型名。'
                                            '不勾选、没配或调用失败时自动改用本地规则，断网也能跑。')
                 if llm_ready:
@@ -1482,33 +2350,75 @@ else:
                                f"解析/解释超时 {cfg['timeout']:.0f} 秒；"
                                f"流程规划要把工具目录交给模型挑选，超时 {llm.plan_timeout():.0f} 秒）")
                 else:
-                    st.caption('未检测到大模型接口密钥，当前只用本地规则解析；配置好后勾选上面的选项即可启用。')
+                    st.caption('未检测到大模型接口密钥，当前只用本地规则解析；配置好后重新打开页面即可启用。')
+        _parse_llm = bool(llm_ready and use_llm)
+        st.markdown(
+            f'<div class="parse-status">'
+            f'<span class="parse-badge {"parse-llm" if _parse_llm else "parse-local"}">'
+            f'解析方式：{"大模型优先（失败自动回退本地规则）" if _parse_llm else "本地规则（不联网）"}</span>'
+            f'<span class="hint-chip">当前数据集：{html_lib.escape(_short(dataset_manager.display_name(meta), 18))}</span>'
+            f'</div>', unsafe_allow_html=True)
+        _focus_now = st.session_state.pop('focus_nl_input', False)
+        _ux_script(
+            "try{var d=window.parent.document;"
+            "var ta=d.querySelector('div[data-testid=\"stTextArea\"] textarea');"
+            + ("if(ta){ta.focus();try{ta.setSelectionRange(ta.value.length,ta.value.length);}catch(e){}}"
+               if _focus_now else "")
+            + "if(ta&&!ta.__amKey){ta.__amKey=true;ta.addEventListener('keydown',function(e){"
+            "if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();"
+            "var bs=d.querySelectorAll('button');for(var i=0;i<bs.length;i++){var b=bs[i];"
+            "if((b.innerText||'').trim()==='运行'&&(b.getAttribute('kind')==='primary'"
+            "||b.getAttribute('data-testid')==='stBaseButton-primary')){b.click();break;}}}});}"
+            "}catch(e){}")
     auto_run = st.session_state.pop('pending_nl_run', False)
     if run_clicked or auto_run:
         if not text.strip():
             st.warning('请先输入任务描述，或点上面的示例。')
         else:
-            # 大模型开启时解析/规划/解释都是慢调用，用分阶段进度条让用户看到进行到哪一步
+            st.session_state['last_nl_text'] = text
             started = time.perf_counter()
-            progress_bar = st.progress(0.0, text='准备执行…')
-            stage_detail = st.empty()
+            with st.status('正在执行自然语言任务…', expanded=True) as _nl_status:
+                progress_bar = st.progress(0.0, text='准备执行…')
+                stage_detail = st.empty()
 
-            def on_progress(stage: str, ratio: float, detail: str = '') -> None:
-                """进度回调：把当前阶段、进度比例和细节同步到界面进度条。"""
-                ratio = min(max(float(ratio), 0.0), 1.0)
-                progress_bar.progress(ratio, text=f'{stage}（{ratio:.0%}）')
-                stage_detail.caption(detail)
+                def on_progress(stage: str, ratio: float, detail: str = '') -> None:
+                    """进度回调：把当前阶段、进度比例和细节同步到状态条与进度条。"""
+                    ratio = min(max(float(ratio), 0.0), 1.0)
+                    progress_bar.progress(ratio, text=f'{stage}（{ratio:.0%}）')
+                    _nl_status.update(label=f'{stage}（{ratio:.0%}）')
+                    if detail:
+                        stage_detail.caption(detail)
 
-            try:
-                st.session_state['agent_result'] = executor.run_task(
-                    text, dataset_id if force_dataset else None, use_llm=use_llm,
-                    progress=on_progress)
-                st.session_state['agent_elapsed'] = time.perf_counter() - started
-            finally:
-                progress_bar.empty()
-                stage_detail.empty()
+                try:
+                    result_now = executor.run_task(
+                        text, dataset_id if force_dataset else None, use_llm=use_llm,
+                        progress=on_progress)
+                    elapsed_now = time.perf_counter() - started
+                    st.session_state['agent_result'] = result_now
+                    st.session_state['agent_elapsed'] = elapsed_now
+                    _record_history(
+                        '自然语言', result_now,
+                        steps=(result_now.get('plan') or {}).get('steps') or [],
+                        text=text, elapsed=elapsed_now)
+                    _ok_now = bool(result_now.get('result'))
+                    if _ok_now:
+                        st.session_state['guide_dismissed'] = True
+                    _nl_status.update(
+                        label=(f'执行完成（总耗时 {elapsed_now:.1f} 秒）' if _ok_now
+                               else '执行结束（请查看下方说明）'),
+                        state='complete' if _ok_now else 'error', expanded=False)
+                except Exception as exc:
+                    elapsed_now = time.perf_counter() - started
+                    st.session_state['agent_result'] = {
+                        'status': 'error', 'message': f'执行异常：{exc}', 'dataset': {},
+                        'result': None, 'explanation': []}
+                    st.session_state['agent_elapsed'] = elapsed_now
+                    _nl_status.update(label=f'执行异常（{elapsed_now:.1f} 秒）', state='error', expanded=False)
+                finally:
+                    progress_bar.empty()
+                    stage_detail.empty()
 
-    result = st.session_state['agent_result']
+    result = st.session_state.get('agent_result')
     if result:
         elapsed = st.session_state.get('agent_elapsed')
         cost = f'，总耗时 {elapsed:.1f} 秒' if elapsed else ''
@@ -1526,17 +2436,51 @@ else:
         elif result.get('result'):
             st.success(f"**执行完成**：{_result_headline(result['result'].get('metrics', {}))}",
                        icon=':material/task_alt:')
+            _res_steps = (result.get('plan') or {}).get('steps') or []
+            _res_reasons = (result.get('plan') or {}).get('reasons') or []
+            with st.container(key='nl_result_actions'):
+                _res_toolbar = st.columns([1, 1.4, 3])
+                _res_toolbar[0].button('改一句重跑', key='nl_edit_again', use_container_width=True,
+                                       on_click=_edit_nl_cb,
+                                       help='保留当前文字与数据集，光标自动回到输入框，改完再运行。')
+                if _res_steps:
+                    _res_toolbar[1].button('转成手动流程继续调整', key='nl_to_manual',
+                                           use_container_width=True,
+                                           on_click=_to_manual_cb, args=(_res_steps, _res_reasons),
+                                           help='把这次自然语言解析出的步骤链写入「手动流程」，可继续改参数或增删步骤。')
             st.markdown('**结果解释**')
             explainer_cn = ('大模型（基于真实指标撰写，失败自动回退模板）'
                             if result.get('explainer') == 'llm' else '本地模板（基于真实指标与阈值）')
             st.caption('解释来源：' + explainer_cn)
             for line in result.get('explanation', []):
                 st.write(f'- {line}')
+            _task_for_tip = result['result'].get('task_type') or meta.get('task_type', '')
+            _next_tips = {
+                'classification': '如果指标不理想，可到「手动流程」加入特征标准化或特征选择后对比；'
+                                  '也可加一步交叉验证看模型稳不稳。',
+                'regression': '可以检查残差图与异常值；对目标偏态明显的数据，尝试先做对数变换再对比。',
+                'clustering': '可以调整聚类个数或标准化方式，用轮廓系数与可视化对照哪组更合理。',
+                            }
+            st.caption('**下一步建议**：' + _next_tips.get(
+                _task_for_tip, '可以在「解析设置」里勾选大模型重新解析，或把结果转成手动流程继续调整。'))
             render_result(result['result'], 'agent', explanation=result.get('explanation'),
                           show_banner=False)
+            _suggestions = [s for s in (picked_advice.get('sentences') or [])
+                            if s.strip() and s.strip() != text.strip()][:2]
+            if _suggestions:
+                st.caption('**建议改写（点一下直接重跑）**')
+                for _si, _sentence in enumerate(_suggestions):
+                    st.button(f'试这句：{_short(_sentence, 26)}', key=f'nl_suggest_btn_{_si}',
+                              use_container_width=True, on_click=_nl_suggest_cb, args=(_sentence,),
+                              help=_sentence)
+        elif result['status'] == 'error':
+            st.error(result.get('message') or '执行失败', icon=':material/error:')
+            st.caption('可以检查任务描述后重试，或改用顶部「手动流程」逐步执行。')
         else:
             st.error(result.get('message') or '执行失败', icon=':material/error:')
             st.caption('可以检查任务描述后重试，或改用顶部「手动流程」逐步执行。')
+        if result.get('llm_error'):
+            st.caption('离线兜底：本次结果由本地规则链路生成，不依赖网络或大模型接口。')
 
         with st.expander('智能体决策过程（解析、候选数据集、选配步骤与理由）', expanded=False,
                          icon=':material/psychology:'):
@@ -1569,3 +2513,11 @@ else:
     st.divider()
     st.caption('提示：本地规则链路不联网，断网可直接演示；勾选大模型解析时才调用在线接口，'
                '接口不可用会自动回退规则，不影响结果可复现。')
+
+# 全局快捷键：Ctrl/Cmd + K 聚焦侧栏「快速查找」，充当轻量命令面板
+_ux_script(
+    "try{var d=window.parent.document;if(!d.__amCmdK){d.__amCmdK=true;"
+    "d.addEventListener('keydown',function(e){"
+    "if((e.ctrlKey||e.metaKey)&&(e.key==='k'||e.key==='K')){"
+    "var inp=d.querySelector('section[data-testid=\"stSidebar\"] input');"
+    "if(inp){e.preventDefault();inp.focus();if(inp.select){inp.select();}}}});}}catch(e){}")

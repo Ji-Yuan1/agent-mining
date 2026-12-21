@@ -211,6 +211,39 @@ def _align_task_with_dataset(parsed: dict, meta: dict) -> dict:
     return {**parsed, 'task_type': 'regression', 'ambiguous': ambiguous, 'evidence': evidence}
 
 
+def preview_plan(text: str, dataset_id: str) -> dict:
+    """本地规则预演：只解析并生成步骤链，不执行、不联网，供运行前确认。"""
+    parsed = intent_parser.parse(text or '')
+    meta = dataset_manager.find_dataset(dataset_id)
+    if meta is None:
+        return {'supported': False, 'reason': '当前数据集不可用'}
+    if parsed['task_type'] == 'unknown':
+        return {'supported': False, 'reason': '没有识别到可执行的任务动作'}
+    parsed = _align_task_with_dataset(parsed, meta)
+    plan = selector.build_plan(parsed, meta)
+    if not plan.get('supported'):
+        return {'supported': False, 'reason': (plan.get('reasons') or ['当前任务不受支持'])[0]}
+    task_type = meta['task_type'] if parsed['task_type'] == 'full' else parsed['task_type']
+    steps = []
+    for step in plan['steps']:
+        try:
+            name = get_spec(step['tool_id']).name
+        except KeyError:
+            name = step['tool_id']
+        steps.append({'tool_id': step['tool_id'], 'name': name,
+                      'params': dict(step.get('params') or {})})
+    return {
+        'supported': True,
+        'dataset_name': meta['name'],
+        'task_type': task_type,
+        'task_cn': {'classification': '分类', 'clustering': '聚类', 'regression': '回归',
+                    'profile': '数据概览', 'visualize': '可视化'}.get(task_type, task_type),
+        'steps': steps,
+        'step_names': ' → '.join(s['name'] for s in steps),
+        'estimated_seconds': round(0.4 + 0.25 * len(steps), 1),
+    }
+
+
 def run_task(text: str, dataset_id: str | None = None, save_record: bool = True,
              use_llm: bool = False, progress=None) -> dict:
     """执行一次自然语言任务，返回解析、候选、计划、轨迹与解释。
