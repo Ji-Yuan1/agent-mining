@@ -344,3 +344,12 @@ def test_mode_bar_is_sticky_and_data_reads_are_cached():
     assert '.st-key-mode_bar' in source and 'position: sticky' in source
     assert 'def _load_frame' in source and 'def _cached_advice' in source
     assert 'get_advice(meta' in source
+
+
+def test_redesigned_layout_hooks_present():
+    """新版视觉布局：Hero 卡片、提示条、空状态与上传面板都有稳定样式挂点。"""
+    source = APP.read_text(encoding='utf-8')
+    for token in ("key='hero'", "key='tool_info'", "key='empty_steps'", "key='upload_panel'",
+                  '.st-key-hero', '.st-key-tool_info', '.st-key-empty_steps',
+                  '[data-testid="stBaseButton-primary"]', '.hero-badge'):
+        assert token in source, token

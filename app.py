@@ -79,23 +79,147 @@ st.markdown("""
 [data-testid="stFileUploaderDropzone"] button p::after {
     content: "选择文件"; font-size: 0.9rem; font-weight: 500;}
 [data-testid="stFileUploaderDropzoneInstructions"] {display: none;}
+[data-testid="stFileUploaderDropzone"] {background: #F8FBFF !important;
+    border: 1px dashed #BFD7FA !important; border-radius: 12px !important;}
+/* 顶栏用与页面一致的浅色底：滚动时内容从下方穿过，不会在顶部露出杂乱文字 */
+[data-testid="stHeader"] {background: linear-gradient(180deg, #F6F9FF 0%, #F6F9FF 100%) !important;}
 /* 不全局覆盖 font-family：Streamlit 的图标使用内置 Material Symbols 字体，
    覆盖字体会把图标显示成 insights / upload_file 这样的英文连字；中文由系统字体自动回退 */
-div.stButton > button, div[data-testid="stDownloadButton"] > button {border-radius: 10px;}
-/* 模式切换条滚动时吸顶：Streamlit 的容器外层 wrapper 才是可滚动范围内的子元素，
-   只给内层加 sticky 会被同高 wrapper 限制，因此用 :has 定位外层 */
+
+/* 页面底色与版心：浅蓝渐变 + 居中宽版心，避免默认窄栏两侧大片留白 */
+[data-testid="stAppViewContainer"] {
+    background: radial-gradient(900px 380px at 88% -120px, rgba(37, 99, 235, 0.09), transparent 65%),
+                linear-gradient(180deg, #F6F9FF 0%, #FFFFFF 460px);}
+[data-testid="stMain"] {background: transparent;}
+[data-testid="stMainBlockContainer"] {max-width: 1120px; padding-top: 1.25rem; padding-bottom: 3rem;}
+
+/* 顶部 Hero 卡片：品牌标签 + 标题 + 说明，右侧放使用说明胶囊按钮 */
+.st-key-hero {
+    background: radial-gradient(520px 200px at 96% 0%, rgba(79, 70, 229, 0.14), transparent 70%),
+                linear-gradient(135deg, #EEF5FF 0%, #FFFFFF 58%, #F5F3FF 100%);
+    border: 1px solid #DCE8FB; border-radius: 22px; padding: 24px 28px 20px;
+    box-shadow: 0 12px 32px rgba(37, 99, 235, 0.07); margin-bottom: 14px;}
+.hero-badge {display: inline-block; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em;
+    color: #1D4ED8; background: rgba(37, 99, 235, 0.10); border: 1px solid rgba(37, 99, 235, 0.18);
+    padding: 3px 10px; border-radius: 999px;}
+.st-key-hero h1 {font-size: clamp(1.5rem, 2.4vw, 2rem); line-height: 1.28; font-weight: 800;
+    letter-spacing: -0.03em; color: #0B1220; padding: 0; margin: 8px 0 4px;}
+.st-key-hero [data-testid="stCaptionContainer"] p {font-size: 0.9rem; color: #475569; margin-top: 2px;}
+
+/* 模式切换条：滚动吸顶的悬浮胶囊；放在顶栏下方，避开侧栏展开按钮与顶栏图标 */
 div[data-testid="stLayoutWrapper"]:has(.st-key-mode_bar) {
-    position: sticky; top: 0.75rem; z-index: 99;}
-.st-key-mode_bar {background: var(--background-color, #ffffff);}
-/* 数据集信息小标签 */
-.ds-chip {display: inline-block; padding: 2px 9px; margin: 2px 4px 2px 0; border-radius: 999px;
-          background: rgba(37, 99, 235, 0.10); border: 1px solid rgba(37, 99, 235, 0.22);
-          font-size: 0.78rem; line-height: 1.5; white-space: nowrap;}
-/* 窄屏把并排的列改成上下排列，避免手动两栏、指标卡被挤成细条 */
+    position: sticky; top: 4rem; z-index: 99;}
+.st-key-mode_bar {width: 100%; border: 1px solid rgba(220, 230, 246, 0.85) !important;
+    border-radius: 16px !important; background: rgba(255, 255, 255, 0.92) !important;
+    backdrop-filter: blur(14px); padding: 6px 10px !important;
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06); margin-bottom: 4px;}
+.st-key-mode_bar [data-testid="stWidgetLabel"] {display: none;}
+.st-key-mode_bar [role="radiogroup"] {display: inline-flex; gap: 4px; background: #EEF3FB;
+    padding: 4px; border-radius: 999px;}
+.st-key-mode_bar [role="radiogroup"] > label {margin: 0 !important; padding: 6px 16px !important;
+    border-radius: 999px !important; cursor: pointer; transition: all 0.18s ease;
+    background: transparent; min-height: 0;}
+.st-key-mode_bar [role="radiogroup"] > label > div:first-child {display: none;}
+.st-key-mode_bar [role="radiogroup"] > label input {
+    position: absolute; opacity: 0; pointer-events: none; width: 0; height: 0;}
+.st-key-mode_bar [role="radiogroup"] > label p {
+    margin: 0; font-size: 0.9rem; font-weight: 600; color: #475569; line-height: 1.4;}
+.st-key-mode_bar [role="radiogroup"] > label:has(input:checked) {
+    background: #2563EB; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);}
+.st-key-mode_bar [role="radiogroup"] > label:has(input:checked) p {color: #FFFFFF;}
+
+/* 章节标题：左侧蓝色竖线，替代默认大黑标题 */
+[data-testid="stMainBlockContainer"] h3 {font-size: 1.08rem; font-weight: 700; color: #0F172A;
+    padding-left: 11px; border-left: 3px solid #2563EB; margin: 0.35rem 0 0.55rem; line-height: 1.3;}
+[data-testid="stMainBlockContainer"] h3 a {display: none;}
+[data-testid="stCaptionContainer"] p {font-size: 0.82rem; line-height: 1.65; color: #64748B;}
+
+/* 折叠面板、输入框、按钮、弹层、指标卡、表格统一圆角与配色 */
+[data-testid="stExpander"] {border: 1px solid #E3EBF6 !important; border-radius: 14px !important;
+    background: #FFFFFF; overflow: hidden; margin-bottom: 6px;}
+[data-testid="stExpander"] details {border: none !important; background: transparent !important;}
+[data-testid="stExpander"] summary {padding: 10px 14px !important; font-size: 0.88rem;
+    font-weight: 600; color: #334155; border-radius: 14px;}
+[data-testid="stExpander"] summary:hover {background: #F8FBFF; color: #1D4ED8;}
+[data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+    padding: 2px 14px 12px !important; border-top: 1px solid #F1F5F9;}
+[data-testid="stTextArea"] textarea, [data-testid="stTextInput"] input {
+    border-radius: 12px !important; border: 1px solid #DCE5F2 !important;
+    background: #FBFDFF !important; padding: 10px 12px !important;
+    font-size: 0.92rem; color: #0F172A;}
+[data-testid="stTextArea"] textarea:focus, [data-testid="stTextInput"] input:focus {
+    border-color: #2563EB !important; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12) !important;}
+[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+    border-radius: 11px !important; border-color: #DCE5F2 !important; background: #FFFFFF !important;}
+div.stButton > button, div[data-testid="stDownloadButton"] > button,
+[data-testid="stPopoverButton"] {border-radius: 10px; font-weight: 600; transition: all 0.16s ease;}
+[data-testid="stBaseButton-secondary"] {border: 1px solid #DCE5F2 !important;
+    background: #FFFFFF !important; color: #334155 !important;}
+[data-testid="stBaseButton-secondary"]:hover {
+    border-color: #93C5FD !important; color: #1D4ED8 !important; background: #F8FBFF !important;}
+[data-testid="stBaseButton-primary"] {
+    background: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%) !important;
+    border: none !important; color: #FFFFFF !important;
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.24);}
+[data-testid="stBaseButton-primary"]:hover {
+    filter: brightness(1.05); transform: translateY(-1px);
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.30);}
+[data-testid="stBaseButton-pills"] {border-radius: 999px !important; border: 1px solid #D9E4F6 !important;
+    background: #FFFFFF !important; color: #1E40AF !important;
+    padding: 5px 14px !important; font-size: 0.84rem !important; font-weight: 500 !important;}
+[data-testid="stBaseButton-pills"]:hover {border-color: #2563EB !important; background: #EFF6FF !important;}
+[data-testid="stPopoverButton"] {border-radius: 999px !important; border: 1px solid #D9E4F6 !important;
+    background: #FFFFFF !important; padding: 5px 12px !important; color: #334155 !important;}
+.st-key-hero [data-testid="stPopoverButton"] {
+    background: rgba(255, 255, 255, 0.86) !important; border-color: #CFE0FA !important;
+    color: #1D4ED8 !important; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);}
+[data-testid="stMetric"] {background: #FFFFFF; border: 1px solid #E5EDF8; border-radius: 16px;
+    padding: 14px 16px; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.045);}
+[data-testid="stMetricLabel"] p {font-size: 0.78rem; color: #64748B; font-weight: 600;}
+[data-testid="stMetricValue"] {font-size: 1.45rem; font-weight: 800; color: #0F172A;}
+[data-testid="stDataFrame"] {border: 1px solid #E5EDF8; border-radius: 12px; overflow: hidden;}
+[data-testid="stImage"] img {border-radius: 14px; border: 1px solid #E5EDF8;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.05);}
+[data-testid="stAlert"] {border-radius: 14px; border: 1px solid #E3EBF6;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.03);}
+
+/* 侧栏：浅灰蓝底，按钮分层，数据集标签用轻量蓝色胶囊 */
+[data-testid="stSidebar"] {background: #F8FAFD; border-right: 1px solid #E6EDF7;}
+[data-testid="stSidebarUserContent"] {padding: 1rem 0.95rem 1.5rem;}
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
+    font-size: 0.78rem; font-weight: 700; color: #475569; letter-spacing: 0.02em;}
+[data-testid="stSidebar"] hr {margin: 0.8rem 0; border-color: #E6EDF7;}
+.st-key-sidebar_reset button {background: #FFFFFF !important; color: #475569 !important;
+    border-color: #E2E8F0 !important;}
+.st-key-sidebar_reset button:hover {color: #DC2626 !important; border-color: #FECACA !important;
+    background: #FEF2F2 !important;}
+.st-key-sidebar_upload button {background: #EFF6FF !important; color: #1D4ED8 !important;
+    border-color: #BFDBFE !important;}
+.st-key-sidebar_upload button:hover {background: #DBEAFE !important;}
+.ds-chip {display: inline-block; padding: 3px 10px; margin: 3px 4px 3px 0; border-radius: 999px;
+    background: #EFF6FF; border: 1px solid #DBEAFE; color: #1D4ED8;
+    font-size: 0.76rem; font-weight: 600; line-height: 1.5; white-space: nowrap;}
+
+/* 主区带边框容器：工具信息提示条、步骤空状态、上传面板 */
+.st-key-tool_info {background: #F8FBFF; border-left: 3px solid #93C5FD;
+    border-radius: 0 10px 10px 0; padding: 8px 12px; margin: 2px 0 8px;}
+.st-key-empty_steps, .st-key-upload_panel {background: #FFFFFF; border: 1px solid #E3EBF6 !important;
+    border-radius: 18px !important; padding: 18px 20px !important;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);}
+.st-key-empty_steps {border: 1px dashed #BFD7FA !important;
+    background: linear-gradient(180deg, #F8FBFF, #FFFFFF);}
+
+/* 窄屏把并排的列改成上下排列；Hero 顶栏例外，保持标题在左、使用说明在右 */
 @media (max-width: 900px) {
     [data-testid="stHorizontalBlock"] {flex-wrap: wrap;}
     [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
         flex: 1 1 100% !important; width: 100% !important; min-width: 100% !important;}
+    .st-key-hero {padding: 20px 18px 18px; border-radius: 18px;}
+    .st-key-hero [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; align-items: flex-start;}
+    .st-key-hero [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        min-width: 0 !important; width: auto !important;}
+    .st-key-hero [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {flex: 1 1 0 !important;}
+    .st-key-hero [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {flex: 0 0 auto !important;}
 }
 </style>
 """, unsafe_allow_html=True)
@@ -849,7 +973,7 @@ def render_advice(advice: dict, key: str, compact: bool = False) -> None:
 
 def render_upload_panel() -> None:
     """主区上传面板：宽屏预览 CSV 前 5 行、推荐目标列与任务类型，确认后入库并自动切换。"""
-    with st.container(border=True):
+    with st.container(border=True, key='upload_panel'):
         head_left, head_right = st.columns([5, 1])
         head_left.subheader('上传 CSV 数据集')
         if head_right.button('关闭', key='close_upload_panel', use_container_width=True):
@@ -914,17 +1038,21 @@ def render_upload_panel() -> None:
 
 boot()
 
-# 顶部只保留标题 + 一行副标题，操作说明收进「使用说明」弹层，把首屏留给操作区
-head_col, help_col = st.columns([6, 1])
-head_col.title('基于智能体的数据挖掘自动化工具')
-head_col.caption('本地完成意图解析、数据集检索、工具选配、执行与解释；断网可运行，可选接入大模型增强。')
-with help_col.popover('使用说明', use_container_width=True):
-    st.markdown('**三步上手**')
-    st.write('1. 左侧选数据集，或点「上传 CSV 数据集」先预览并入库。')
-    st.write('2. 顶部选模式：新手用「自然语言」直接说一句话；熟悉后用「手动流程」编排工具。')
-    st.write('3. 点「运行」或「执行流程」，在下方看结论、指标、图表与导出结果。')
-    st.divider()
-    st.caption('本地规则链路不联网；勾选「用大模型解析这句话」时才调用在线接口，失败自动回退本地规则。')
+# 顶部 Hero：品牌标签 + 标题 + 一行副标题；操作说明收进右侧「使用说明」弹层，把首屏留给操作区
+with st.container(key='hero'):
+    head_col, help_col = st.columns([6, 1], vertical_alignment='center')
+    with head_col:
+        st.markdown('<div class="hero-badge">AGENT WORKBENCH · 本地可运行</div>', unsafe_allow_html=True)
+        st.title('基于智能体的数据挖掘自动化工具')
+        st.caption('从意图解析、数据集检索、工具选配到执行解释，本地一站式完成；断网可用，可选接入大模型增强。')
+    with help_col:
+        with st.popover('使用说明', use_container_width=True):
+            st.markdown('**三步上手**')
+            st.write('1. 左侧选数据集，或点「上传 CSV 数据集」先预览并入库。')
+            st.write('2. 顶部选模式：新手用「自然语言」直接说一句话；熟悉后用「手动流程」编排工具。')
+            st.write('3. 点「运行」或「执行流程」，在下方看结论、指标、图表与导出结果。')
+            st.divider()
+            st.caption('本地规则链路不联网；勾选「用大模型解析这句话」时才调用在线接口，失败自动回退本地规则。')
 
 # 内置在前、上传在后：下拉里按来源自然分组
 items = sorted(dataset_manager.list_datasets(),
@@ -990,7 +1118,8 @@ with st.sidebar:
         if col_no.button('取消', key='confirm_reset_no', use_container_width=True):
             st.session_state.pop('confirm_reset', None)
             st.rerun()
-    elif st.button('重置当前流程', use_container_width=True, icon=':material/restart_alt:',
+    elif st.button('重置当前流程', key='sidebar_reset', use_container_width=True,
+                   icon=':material/restart_alt:',
                    help='清空步骤链、工具参数与上一次结果，回到干净状态；数据集选择保留。'):
         if has_content:
             st.session_state['confirm_reset'] = True
@@ -998,7 +1127,8 @@ with st.sidebar:
             reset_page_state()
             st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
         st.rerun()
-    if st.button('上传 CSV 数据集', use_container_width=True, icon=':material/upload_file:',
+    if st.button('上传 CSV 数据集', key='sidebar_upload', use_container_width=True,
+                 icon=':material/upload_file:',
                  help='打开主区上传面板：预览前 5 行、确认目标列与任务类型后入库。'):
         st.session_state['show_upload_panel'] = not st.session_state.get('show_upload_panel', False)
         st.rerun()
@@ -1047,9 +1177,9 @@ with st.container(border=True, key='mode_bar'):
     mode = st.radio('工作模式', ['自然语言', '手动流程'], horizontal=True, key='mode',
                     help='新手推荐「自然语言」：说一句话自动完成；'
                          '「手动流程」可以自己挑选和编排每个工具。')
-    st.caption(f"当前数据集：**{dataset_manager.display_name(meta)}**"
-               f"（{TASK_LABEL.get(meta['task_type'], meta['task_type'])}，"
-               f"{meta['n_samples']} 行 × {meta['n_features']} 特征）")
+st.caption(f"当前数据集：**{dataset_manager.display_name(meta)}**"
+           f"（{TASK_LABEL.get(meta['task_type'], meta['task_type'])}，"
+           f"{meta['n_samples']} 行 × {meta['n_features']} 特征）")
 
 if mode == '手动流程':
     manual_advice = get_advice(meta, [s['tool_id'] for s in st.session_state['steps']])
@@ -1088,10 +1218,11 @@ if mode == '手动流程':
                                  help='显示「编号 + 名称」；选中后下方有白话说明与参数，选好点「加入步骤」。')
         if tools:
             spec = tool_labels[tool_pick]
-            st.caption(f'**工具编号**：{spec.tool_id}（写实验报告时按编号对照）')
-            st.caption(f'**工具说明**：{spec.description}')
-            if spec.tool_id in TOOL_PLAIN:
-                st.caption(f'**什么时候用**：{TOOL_PLAIN[spec.tool_id]}')
+            with st.container(key='tool_info'):
+                st.caption(f'**工具编号**：{spec.tool_id}（写实验报告时按编号对照）')
+                st.caption(f'**工具说明**：{spec.description}')
+                if spec.tool_id in TOOL_PLAIN:
+                    st.caption(f'**什么时候用**：{TOOL_PLAIN[spec.tool_id]}')
             params = {}
             advanced_params = []
             for param in spec.params:
@@ -1145,7 +1276,7 @@ if mode == '手动流程':
                              '参数': cn_params(spec.tool_id, step['params'])})
             st.dataframe(pd.DataFrame(rows), hide_index=True)
         else:
-            with st.container(border=True):
+            with st.container(border=True, key='empty_steps'):
                 st.markdown('**还没有步骤**')
                 st.caption('可以一键生成推荐流程并直接执行；也可以让智能体用一句话自动完成，'
                            '或在左侧挑选工具逐步加入。')
@@ -1266,8 +1397,8 @@ if mode == '手动流程':
 else:
     # 自然语言模式：一句话交给执行器完成「解析意图 → 找数据集 → 选工具 → 执行 → 解释」
     st.subheader('用一句话描述任务（新手推荐）')
-    st.caption('不用挑工具：直接说你想做什么，智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释结果」。'
-               '点下面的示例会立即执行，也可以换成自己的说法。')
+    st.caption('直接说你想要什么结果（分类、回归、聚类或画图），智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释」；'
+               '点下面的示例可一键运行。')
     picked_advice = get_advice(meta)
 
     examples: list[tuple[str, str]] = []
