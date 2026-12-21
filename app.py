@@ -234,6 +234,13 @@ TOOL_PLAIN = {
 }
 
 
+def _recommended_plan(meta: dict) -> dict:
+    """按当前数据集的任务类型生成默认推荐步骤链。"""
+    intent = {'task_type': meta['task_type'], 'algorithm': None, 'datasets': [],
+              'n_clusters': None, 'n_components': None, 'chart': None}
+    return selector.build_plan(intent, meta)
+
+
 def boot() -> None:
     """启动时初始化注册表与内置数据集，只执行一次。"""
     if 'booted' not in st.session_state:
@@ -258,7 +265,8 @@ def reset_page_state() -> None:
     st.session_state['plan_reasons'] = None
     for key in [k for k in list(st.session_state.keys())
                 if k.startswith('param_') or k.startswith('branch_')
-                or k in ('example_pick', 'compare_result', 'cmp_dataset')]:
+                or k in ('example_pick', 'pending_nl_run', 'pending_mode',
+                         'compare_result', 'cmp_dataset')]:
         st.session_state.pop(key, None)
 
 
@@ -321,7 +329,7 @@ def _metric_guide(metrics: dict) -> str:
 
 
 def render_result(result: dict, key: str) -> None:
-    """统一渲染运行结果：状态提示、指标表、图表与执行轨迹，并提供结果下载。"""
+    """渲染运行结果：先给指标卡与图，技术明细折叠，下载入口集中到「导出结果」。"""
     if not result:
         return
     if result['status'] != 'success':
@@ -331,56 +339,74 @@ def render_result(result: dict, key: str) -> None:
     metrics = result.get('metrics', {})
     if metrics:
         render_metric_cards(metrics)
-        st.markdown('**指标明细**')
-        rows = [{'指标': METRIC_LABELS.get(k, k), '数值': _fmt(cn_value(v))}
-                for k, v in metrics.items()]
-        frame = pd.DataFrame(rows)
-        st.dataframe(frame, hide_index=True)
         st.caption(_metric_guide(metrics))
-        st.download_button('下载指标表（CSV）', frame.to_csv(index=False).encode('utf-8-sig'),
-                           file_name='指标.csv', mime='text/csv', key=f'{key}_metrics_csv')
-    data = result.get('data')
-    if isinstance(data, pd.DataFrame) and not data.empty:
-        more = '（前 10 行预览）' if len(data) > 10 else ''
-        st.markdown(f'**结果数据{more}**')
-        st.dataframe(data.head(10))
-        st.download_button(f'下载完整结果（CSV，共 {len(data)} 行）',
-                           data.to_csv(index=False).encode('utf-8-sig'),
-                           file_name='结果数据.csv', mime='text/csv', key=f'{key}_data_csv')
+        if len(metrics) > 4:
+            st.caption('更多指标已收进下方「指标明细」。')
+
     figures = result.get('figures', [])
     if figures:
         st.markdown(f'**图表（{len(figures)} 张）**')
+        for start in range(0, len(figures), 2):
+            columns = st.columns(2)
+            for offset, path in enumerate(figures[start:start + 2]):
+                with columns[offset]:
+                    render_figure(path)
+                    st.caption(f'图 {start + offset + 1}：{Path(path).name}')
     else:
         st.markdown('**图表**')
         st.info('本次步骤链里没有画图工具，所以没有图可看。想看分布/关系/预测偏差，'
                 '可以在步骤链里加「⑥ 画图看数据」中的工具（回归推荐 T29 预测真实对比图，'
                 '分类推荐 T24 混淆矩阵图）。')
-    for index, path in enumerate(result.get('figures', [])):
-        render_figure(path)
-        if path and Path(path).exists():
-            st.download_button(f'下载第 {index + 1} 张图', Path(path).read_bytes(),
-                               file_name=Path(path).name, mime='image/png',
-                               key=f'{key}_fig_{index}')
+
+    data = result.get('data')
     trace = result.get('trace')
+    rows = [{'指标': METRIC_LABELS.get(k, k), '数值': _fmt(cn_value(v))}
+            for k, v in metrics.items()]
+    metrics_frame = pd.DataFrame(rows)
+    trace_frame = None
     if trace:
-        st.markdown('**执行轨迹**')
-        rows = [
+        trace_frame = pd.DataFrame([
             {'步骤': f'第 {t["step"]} 步', '工具': t['name'], '编号': t['tool_id'],
              '参数': cn_params(t['tool_id'], t['params']),
              '状态': cn_value(t['status']), '耗时（秒）': t['seconds'], '说明': t['message']}
             for t in trace
-        ]
-        frame = pd.DataFrame(rows)
-        st.dataframe(frame, hide_index=True)
-        st.download_button('下载执行轨迹（CSV）', frame.to_csv(index=False).encode('utf-8-sig'),
-                           file_name='执行轨迹.csv', mime='text/csv', key=f'{key}_trace_csv')
+        ])
+
+    if metrics:
+        with st.expander(f'指标明细（{len(metrics)} 项）', expanded=False):
+            st.dataframe(metrics_frame, hide_index=True)
+    if isinstance(data, pd.DataFrame) and not data.empty:
+        with st.expander(f'结果数据预览（前 10 行，共 {len(data)} 行）', expanded=False):
+            st.dataframe(data.head(10))
+    if trace_frame is not None:
+        with st.expander(f'执行轨迹（{len(trace)} 步）', expanded=False):
+            st.dataframe(trace_frame, hide_index=True)
+
     run_id = result.get('run_id')
-    if run_id:
-        record = Path(__file__).resolve().parent / 'outputs' / 'runs' / f'{run_id}.json'
-        if record.exists():
+    record = Path(__file__).resolve().parent / 'outputs' / 'runs' / f'{run_id}.json' if run_id else None
+    with st.expander('导出结果（指标表 / 数据 / 图表 / 轨迹 / 运行记录）', expanded=False,
+                     icon=':material/download:'):
+        if metrics:
+            st.download_button('下载指标表（CSV）', metrics_frame.to_csv(index=False).encode('utf-8-sig'),
+                               file_name='指标.csv', mime='text/csv', key=f'{key}_metrics_csv')
+        if isinstance(data, pd.DataFrame) and not data.empty:
+            st.download_button(f'下载完整结果数据（CSV，共 {len(data)} 行）',
+                               data.to_csv(index=False).encode('utf-8-sig'),
+                               file_name='结果数据.csv', mime='text/csv', key=f'{key}_data_csv')
+        for index, path in enumerate(figures):
+            if path and Path(path).exists():
+                st.download_button(f'下载第 {index + 1} 张图（PNG）', Path(path).read_bytes(),
+                                   file_name=Path(path).name, mime='image/png',
+                                   key=f'{key}_fig_{index}')
+        if trace_frame is not None:
+            st.download_button('下载执行轨迹（CSV）', trace_frame.to_csv(index=False).encode('utf-8-sig'),
+                               file_name='执行轨迹.csv', mime='text/csv', key=f'{key}_trace_csv')
+        if record is not None and record.exists():
             st.download_button('下载运行记录（JSON）', record.read_bytes(),
                                file_name=f'{run_id}.json', mime='application/json',
                                key=f'{key}_run_json')
+        if not metrics and not (isinstance(data, pd.DataFrame) and not data.empty) and not figures:
+            st.caption('本次没有可导出的结果文件。')
 
 
 # 需要按百分比显示的指标（差值也按百分点算）
@@ -513,12 +539,9 @@ def render_advice(advice: dict, key: str, compact: bool = False) -> None:
 boot()
 
 st.title('基于智能体的数据挖掘自动化工具')
-st.caption('自动化逻辑内建：意图解析、数据集检索、工具选配、执行与解释都在本地完成，断网可运行；'
-           '勾选「用大模型解析这句话」时才会调用在线接口，失败自动回退本地规则。')
-st.info('**三步上手**：① 在左侧选一个数据集 → ② 选工作模式：不熟悉数据挖掘就用「自然语言」，'
-        '说一句话自动完成全部流程；熟悉后可用「手动流程」自己编排每个工具 → ③ 点执行，在下方结果区看指标与图表。'
-        '手动模式下不知道怎么选工具时，点右侧「一键填入推荐流程」即可自动生成完整步骤。',
-        icon=':material/rocket_launch:')
+st.caption('意图解析、数据集检索、工具选配、执行与解释都在本地完成，断网可运行；'
+           '勾选「用大模型解析这句话」时才调用在线接口，失败自动回退本地规则。')
+st.caption('三步上手：① 在左侧选数据集 → ② 在顶部选工作模式 → ③ 执行并在下方看解释、指标与图表。')
 
 items = dataset_manager.list_datasets()
 if not items:
@@ -560,10 +583,10 @@ if st.session_state.get('active_dataset_id') != dataset_id:
 with st.sidebar:
     if flash_message:
         st.success(flash_message)
-    if st.button('刷新页面', use_container_width=True, icon=':material/refresh:',
+    if st.button('重置当前流程', use_container_width=True, icon=':material/restart_alt:',
                  help='清空步骤链、工具参数与上一次结果，回到干净状态；数据集选择保留。'):
         reset_page_state()
-        st.session_state['flash_message'] = '已刷新：步骤链与结果已清空，可以重新开始。'
+        st.session_state['flash_message'] = '已重置：步骤链与结果已清空，可以重新开始。'
         st.rerun()
     st.divider()
     with st.expander('上传 CSV 数据集'):
@@ -638,12 +661,22 @@ with st.sidebar:
                     st.session_state['flash_message'] = f"已删除：{dataset_manager.display_name(record)}"
                     st.rerun()
     st.divider()
-    mode = st.radio('工作模式', ['手动流程', '自然语言'], help='新手推荐「自然语言」：说一句话自动完成；'
-                                                             '「手动流程」可以自己挑选和编排每个工具。')
     target_show = meta['target_col'] or '无（按聚类处理）'
     st.caption(f"当前目标列：{target_show}；来源：{'内置' if meta['source'] == 'builtin' else '上传'}")
 
 df, _ = dataset_manager.get_dataset(dataset_id)
+
+# 主区顶部显眼位置切模式；按钮请求切换时先写回 widget 状态，再实例化 radio
+pending_mode = st.session_state.pop('pending_mode', None)
+if pending_mode:
+    st.session_state['mode'] = pending_mode
+with st.container(border=True):
+    mode = st.radio('工作模式', ['自然语言', '手动流程'], horizontal=True, key='mode',
+                    help='新手推荐「自然语言」：说一句话自动完成；'
+                         '「手动流程」可以自己挑选和编排每个工具。')
+    st.caption(f"当前数据集：**{dataset_manager.display_name(meta)}**"
+               f"（{TASK_LABEL.get(meta['task_type'], meta['task_type'])}，"
+               f"{meta['n_samples']} 行 × {meta['n_features']} 特征）")
 
 if mode == '手动流程':
     manual_advice = advisor.advise(meta, [s['tool_id'] for s in st.session_state['steps']])
@@ -756,9 +789,27 @@ if mode == '手动流程':
                              '参数': cn_params(spec.tool_id, step['params'])})
             st.dataframe(pd.DataFrame(rows), hide_index=True)
         else:
-            st.info('步骤链为空。不知道从哪开始？点下方「一键填入推荐流程」，'
-                    '系统会按当前数据集自动生成"准备数据 → 训练模型 → 评估"的完整步骤；'
-                    '也可以在左侧逐个挑选工具「加入步骤」。')
+            with st.container(border=True):
+                st.markdown('**还没有步骤**')
+                st.caption('可以一键生成推荐流程并直接执行；也可以让智能体用一句话自动完成，'
+                           '或在左侧挑选工具逐步加入。')
+                col_auto, col_nl = st.columns(2)
+                if col_auto.button('一键生成推荐流程并执行', type='primary', key='auto_plan_run',
+                                   use_container_width=True):
+                    plan = _recommended_plan(meta)
+                    if plan['supported']:
+                        st.session_state['steps'] = [
+                            {'tool_id': s['tool_id'], 'params': dict(s['params'])} for s in plan['steps']]
+                        st.session_state['plan_reasons'] = plan['reasons']
+                        st.session_state['manual_result'] = Pipeline(
+                            dataset_id, st.session_state['steps']).run()
+                        st.rerun()
+                    else:
+                        st.session_state['plan_reasons'] = plan['reasons']
+                        st.warning(plan['reasons'][0] + '。可以改用聚类或画图工具分析这份数据。')
+                if col_nl.button('改用一句话自动完成', key='empty_to_nl', use_container_width=True):
+                    st.session_state['pending_mode'] = '自然语言'
+                    st.rerun()
         if meta['task_type'] == 'classification':
             has_cv = any(step['tool_id'] == 'T25' for step in st.session_state['steps'])
             cv_help = ('步骤链里已经有交叉验证了，无需重复添加；'
@@ -783,27 +834,25 @@ if mode == '手动流程':
                         help=f'删除第 {index + 1} 步：{spec.name}（{spec.tool_id}）'):
                     remove_step(index)
                     st.rerun()
-        col_rec, col_clear, col_run = st.columns([1.6, 1, 1])
-        if col_rec.button('一键填入推荐流程', help='按当前数据集的任务类型，自动生成完整推荐步骤链'):
-            intent = {'task_type': meta['task_type'], 'algorithm': None, 'datasets': [],
-                      'n_clusters': None, 'n_components': None, 'chart': None}
-            plan = selector.build_plan(intent, meta)
-            if plan['supported']:
-                st.session_state['steps'] = [{'tool_id': s['tool_id'], 'params': dict(s['params'])}
-                                             for s in plan['steps']]
-                st.session_state['plan_reasons'] = plan['reasons']
-                st.session_state['manual_result'] = None
+            col_rec, col_clear, col_run = st.columns([1.6, 1, 1])
+            if col_rec.button('一键填入推荐流程', help='按当前数据集的任务类型，重新生成完整推荐步骤链'):
+                plan = _recommended_plan(meta)
+                if plan['supported']:
+                    st.session_state['steps'] = [
+                        {'tool_id': s['tool_id'], 'params': dict(s['params'])} for s in plan['steps']]
+                    st.session_state['plan_reasons'] = plan['reasons']
+                    st.session_state['manual_result'] = None
+                    st.rerun()
+                else:
+                    st.session_state['plan_reasons'] = plan['reasons']
+                    st.warning(plan['reasons'][0] + '。可以改用聚类或画图工具分析这份数据。')
+            if col_clear.button('清空步骤'):
+                st.session_state['steps'] = []
+                st.session_state['plan_reasons'] = None
                 st.rerun()
-            else:
-                st.session_state['plan_reasons'] = plan['reasons']
-                st.warning(plan['reasons'][0] + '。可以改用聚类或画图工具分析这份数据。')
-        if col_clear.button('清空步骤', disabled=not steps):
-            st.session_state['steps'] = []
-            st.session_state['plan_reasons'] = None
-            st.rerun()
-        if col_run.button('执行流程', type='primary', disabled=not steps):
-            pipe = Pipeline(dataset_id, steps)
-            st.session_state['manual_result'] = pipe.run()
+            if col_run.button('执行流程', type='primary'):
+                pipe = Pipeline(dataset_id, steps)
+                st.session_state['manual_result'] = pipe.run()
         reasons = st.session_state.get('plan_reasons')
         if reasons:
             with st.expander('推荐流程的理由（每一步为什么这么排）', expanded=False):
@@ -851,32 +900,33 @@ else:
     # 自然语言模式：一句话交给执行器完成「解析意图 → 找数据集 → 选工具 → 执行 → 解释」
     st.subheader('用一句话描述任务（新手推荐）')
     st.caption('不用挑工具：直接说你想做什么，智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释结果」。'
-               '选一句示例直接执行，也可以换成自己的说法。')
+               '点下面的示例会立即执行，也可以换成自己的说法。')
     picked_advice = advisor.advise(meta)
-    with st.expander('数据诊断：侧栏选中的这份数据能做什么（本地规则分析，不联网）', expanded=True,
+
+    examples: list[tuple[str, str]] = []
+    seen_sentences: set[str] = set()
+    for index, sentence in enumerate((picked_advice.get('sentences') or [])[:2], start=1):
+        examples.append((f'当前数据推荐 {index}', sentence))
+        seen_sentences.add(sentence)
+    for label, sentence in (('鸢尾花聚类', '把鸢尾花分成 3 类，看看每一类长什么样'),
+                            ('手写数字降维聚类', '手写数字降成两维再聚类，画出来')):
+        if sentence not in seen_sentences:
+            examples.append((label, sentence))
+    example_cols = st.columns(len(examples))
+    for column, (label, sentence) in zip(example_cols, examples):
+        if column.button(label, key=f'example_{label}', help=sentence, use_container_width=True):
+            st.session_state['nl_text'] = sentence
+            st.session_state['pending_nl_run'] = True
+            st.rerun()
+
+    with st.expander('数据诊断：当前数据集能做什么（本地规则分析，不联网）', expanded=False,
                      icon=':material/insights:'):
         st.caption('这里分析的是左侧「数据集」下拉里选中的那份；下面这句话里点名其他数据集时，按句子里的来。')
         render_advice(picked_advice, 'nl')
 
-    examples = [
-        picked_advice['sentences'][0],
-        picked_advice['sentences'][1],
-        '把鸢尾花分成 3 类，看看每一类长什么样',
-        '手写数字降成两维再聚类，画出来',
-        '帮我看下红酒数据里各个特征之间有没有关系',
-    ]
-
-    def _sync_example() -> None:
-        """选择示例语句时把它写进输入框；选「（自定义）」则清空，方便自己写。"""
-        value = st.session_state.get('example_pick')
-        st.session_state['nl_text'] = '' if not value or value == '（自定义）' else value
-
-    picked = st.selectbox('示例语句', ['（自定义）'] + examples, key='example_pick',
-                          on_change=_sync_example,
-                          help='选中即自动填入下方输入框；换成「（自定义）」可以自己写。')
     text = st.text_area('任务描述', key='nl_text', height=90,
                         help='一句话说清：用哪个数据集、做什么（分类/聚类/画图）、想要什么结果（指标或图）。')
-    force_dataset = st.checkbox('强制使用侧栏选中的数据集', value=False,
+    force_dataset = st.checkbox('强制使用左侧选中的数据集', value=False,
                                 help='勾选后忽略你话里提到的数据集，直接用左侧选中的这份。')
 
     llm_ready = llm.available()
@@ -898,71 +948,81 @@ else:
     else:
         st.caption('未检测到大模型接口密钥，当前只用本地规则解析；配置好后勾选上面的选项即可启用。')
 
-    if st.button('执行', type='primary'):
-        # 大模型开启时解析/规划/解释都是慢调用，用分阶段进度条让用户看到进行到哪一步
-        started = time.perf_counter()
-        progress_bar = st.progress(0.0, text='准备执行…')
-        stage_detail = st.empty()
+    run_clicked = st.button('执行', type='primary')
+    auto_run = st.session_state.pop('pending_nl_run', False)
+    if run_clicked or auto_run:
+        if not text.strip():
+            st.warning('请先输入任务描述，或点上面的示例。')
+        else:
+            # 大模型开启时解析/规划/解释都是慢调用，用分阶段进度条让用户看到进行到哪一步
+            started = time.perf_counter()
+            progress_bar = st.progress(0.0, text='准备执行…')
+            stage_detail = st.empty()
 
-        def on_progress(stage: str, ratio: float, detail: str = '') -> None:
-            """进度回调：把当前阶段、进度比例和细节同步到界面进度条。"""
-            ratio = min(max(float(ratio), 0.0), 1.0)
-            progress_bar.progress(ratio, text=f'{stage}（{ratio:.0%}）')
-            stage_detail.caption(detail)
+            def on_progress(stage: str, ratio: float, detail: str = '') -> None:
+                """进度回调：把当前阶段、进度比例和细节同步到界面进度条。"""
+                ratio = min(max(float(ratio), 0.0), 1.0)
+                progress_bar.progress(ratio, text=f'{stage}（{ratio:.0%}）')
+                stage_detail.caption(detail)
 
-        try:
-            st.session_state['agent_result'] = executor.run_task(
-                text, dataset_id if force_dataset else None, use_llm=use_llm,
-                progress=on_progress)
-            st.session_state['agent_elapsed'] = time.perf_counter() - started
-        finally:
-            progress_bar.empty()
-            stage_detail.empty()
+            try:
+                st.session_state['agent_result'] = executor.run_task(
+                    text, dataset_id if force_dataset else None, use_llm=use_llm,
+                    progress=on_progress)
+                st.session_state['agent_elapsed'] = time.perf_counter() - started
+            finally:
+                progress_bar.empty()
+                stage_detail.empty()
 
     result = st.session_state['agent_result']
     if result:
-        st.markdown('**解析结果**')
-        st.write(result.get('describe', ''))
         elapsed = st.session_state.get('agent_elapsed')
         cost = f'，总耗时 {elapsed:.1f} 秒' if elapsed else ''
-        st.caption('解析来源：' + ('大模型（在线接口）' if result.get('parser') == 'llm'
-                                  else '本地规则（内置词典与句式规则）') + cost)
         if use_llm and result.get('llm_error'):
             st.warning('大模型环节已自动回退本地规则——' + result['llm_error'])
         if result.get('llm_repairs'):
             st.info('已自动修补大模型编排里的问题（流程仍由大模型编排）——'
                     + result['llm_repairs'])
-        if result.get('dataset'):
-            st.caption(f"实际使用数据集：{result['dataset']['name']}"
-                       f"（{result['dataset']['dataset_id']}，目标列 {result['dataset']['target_col']}）")
-        if result.get('candidates'):
-            st.markdown('**数据集候选与得分**')
-            cand_rows = [{'数据集': c['name'], '编号': c['dataset_id'],
-                          '任务类型': TASK_LABEL.get(c['task_type'], c['task_type']),
-                          '得分': c['score'],
-                          '命中理由': '；'.join(c['reasons']) or '无'}
-                         for c in result['candidates']]
-            st.dataframe(pd.DataFrame(cand_rows), hide_index=True)
-        if result.get('plan'):
-            st.markdown('**选配步骤**')
-            st.write(result['plan_desc'])
-            planner_cn = ('大模型（在工具目录内编排）' if result.get('planner') == 'llm'
-                          else '本地规则模板')
-            st.caption('流程规划来源：' + planner_cn)
-            st.dataframe(pd.DataFrame([{'理由': r} for r in result['plan']['reasons']]),
-                         hide_index=True)
         if result['status'] == 'need_clarification':
             st.warning(result.get('question', '需要补充信息'))
         elif result['status'] == 'unsupported':
             st.info(result.get('question', '当前不支持该任务'))
-        else:
-            render_result(result['result'], 'agent')
+        elif result.get('result'):
             st.markdown('**结果解释**')
             explainer_cn = ('大模型（基于真实指标撰写，失败自动回退模板）'
                             if result.get('explainer') == 'llm' else '本地模板（基于真实指标与阈值）')
             st.caption('解释来源：' + explainer_cn)
             for line in result.get('explanation', []):
                 st.write(f'- {line}')
+            render_result(result['result'], 'agent')
+        else:
+            st.error(result.get('message') or '执行失败')
+
+        with st.expander('智能体决策过程（解析、候选数据集、选配步骤与理由）', expanded=False,
+                         icon=':material/psychology:'):
+            st.caption('解析来源：' + ('大模型（在线接口）' if result.get('parser') == 'llm'
+                                      else '本地规则（内置词典与句式规则）') + cost)
+            st.markdown('**解析结果**')
+            st.write(result.get('describe', ''))
+            if result.get('dataset'):
+                st.caption(f"实际使用数据集：{result['dataset']['name']}"
+                           f"（{result['dataset']['dataset_id']}，目标列 {result['dataset']['target_col']}）")
+            if result.get('candidates'):
+                st.markdown('**数据集候选与得分**')
+                cand_rows = [{'数据集': c['name'], '编号': c['dataset_id'],
+                              '任务类型': TASK_LABEL.get(c['task_type'], c['task_type']),
+                              '得分': c['score'],
+                              '命中理由': '；'.join(c['reasons']) or '无'}
+                             for c in result['candidates']]
+                st.dataframe(pd.DataFrame(cand_rows), hide_index=True)
+            if result.get('plan'):
+                st.markdown('**选配步骤**')
+                st.write(result['plan_desc'])
+                planner_cn = ('大模型（在工具目录内编排）' if result.get('planner') == 'llm'
+                              else '本地规则模板')
+                st.caption('流程规划来源：' + planner_cn)
+                st.dataframe(pd.DataFrame([{'理由': r} for r in result['plan']['reasons']]),
+                             hide_index=True)
             if result.get('run_id'):
                 st.caption(f'运行记录：outputs/runs/{result["run_id"]}.json')
 
