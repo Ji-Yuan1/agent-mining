@@ -19,7 +19,7 @@
 ```powershell
 python -m pip install -r requirements.txt
 python -m streamlit run app.py      # 启动界面
-python -m pytest -q                 # 136 项单元测试与界面冒烟
+python -m pytest -q                 # 137 项单元测试与界面冒烟
 python examples\run_tool.py         # 单工具调用示例
 ```
 
@@ -88,7 +88,7 @@ agent-mining/
 
 - 覆盖分类、回归、聚类与可视化；回归用 MAE / RMSE / R² 评估，不套用准确率。目标列类型与任务不匹配时直接说明并给替代建议，不静默降级。
 - 指标默认来自单次训练测试划分；需要看稳定性时加 T25 交叉验证（均值±标准差）。两者都只用于流程验证：没有超参数调优与独立外部测试集。
-- 目标列自动分箱、网格调参、报告导出尚未实现，见 [ROADMAP.md](ROADMAP.md)。
+- 目标列自动分箱、网格调参尚未实现，见 [ROADMAP.md](ROADMAP.md)。
 - 大模型解析为可选增强，依赖联网与 Key，同一句话的解析结果不保证逐次一致；答辩或需要复现时请用规则链路。
 
 ## 八、验证与工程约定
@@ -96,7 +96,7 @@ agent-mining/
 改完代码按下面顺序离线验证（脚本生成的记录写入 `outputs/`，该目录不入库，可随时重跑）：
 
 ```powershell
-python -m pytest -q                    # 136 项单元测试与界面冒烟
+python -m pytest -q                    # 137 项单元测试与界面冒烟
 python scripts\smoke_check.py           # 注册表与数据链路冒烟
 python scripts\audit_tools.py           # 30 个工具 52 项契约与数值审计
 python scripts\verify_cases.py          # 8 条端到端验证用例

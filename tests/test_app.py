@@ -335,3 +335,12 @@ def test_css_does_not_override_streamlit_icon_fonts():
     style = source.split('<style>', 1)[1].split('</style>', 1)[0]
     assert 'font-family:' not in style
     assert '[class*="st-"]' not in style
+
+
+def test_mode_bar_is_sticky_and_data_reads_are_cached():
+    """模式切换条滚动吸顶，且数据集与诊断按校验和缓存，切换模式不必重复读盘统计。"""
+    source = APP.read_text(encoding='utf-8')
+    assert "key='mode_bar'" in source
+    assert '.st-key-mode_bar' in source and 'position: sticky' in source
+    assert 'def _load_frame' in source and 'def _cached_advice' in source
+    assert 'get_advice(meta' in source

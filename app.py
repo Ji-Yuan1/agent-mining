@@ -42,6 +42,31 @@ def _require_streamlit_runtime() -> None:
 
 _require_streamlit_runtime()
 
+
+@st.cache_data(show_spinner=False)
+def _load_frame(dataset_id: str, checksum: str) -> pd.DataFrame:
+    """按数据集 id + 校验和缓存读取结果，切换模式时不再重复解析 CSV。"""
+    df, _ = dataset_manager.get_dataset(dataset_id)
+    return df
+
+
+@st.cache_data(show_spinner=False)
+def _cached_advice(dataset_id: str, checksum: str, name: str,
+                   steps: tuple[str, ...]) -> dict:
+    """缓存数据诊断与推荐；步骤链不变时切换模式直接复用，避免重复统计整份数据。"""
+    meta = next((item for item in dataset_manager.list_datasets()
+                 if item['dataset_id'] == dataset_id), None)
+    if meta is None:
+        raise KeyError(dataset_id)
+    return advisor.advise(meta, list(steps))
+
+
+def get_advice(meta: dict, steps: list[str] | None = None) -> dict:
+    """统一的诊断/推荐入口：用元数据里的校验和与名称作为缓存键，数据集变化会自动失效。"""
+    return _cached_advice(meta['dataset_id'], meta.get('checksum', ''), meta.get('name', ''),
+                          tuple(steps or []))
+
+
 st.set_page_config(page_title='数据挖掘自动化工具', layout='wide', initial_sidebar_state='auto')
 
 # 界面语言统一为中文：框架自带的英文按钮与文件大小提示用样式替换/隐藏，不影响任何功能
@@ -57,6 +82,11 @@ st.markdown("""
 /* 不全局覆盖 font-family：Streamlit 的图标使用内置 Material Symbols 字体，
    覆盖字体会把图标显示成 insights / upload_file 这样的英文连字；中文由系统字体自动回退 */
 div.stButton > button, div[data-testid="stDownloadButton"] > button {border-radius: 10px;}
+/* 模式切换条滚动时吸顶：Streamlit 的容器外层 wrapper 才是可滚动范围内的子元素，
+   只给内层加 sticky 会被同高 wrapper 限制，因此用 :has 定位外层 */
+div[data-testid="stLayoutWrapper"]:has(.st-key-mode_bar) {
+    position: sticky; top: 0.75rem; z-index: 99;}
+.st-key-mode_bar {background: var(--background-color, #ffffff);}
 /* 数据集信息小标签 */
 .ds-chip {display: inline-block; padding: 2px 9px; margin: 2px 4px 2px 0; border-radius: 999px;
           background: rgba(37, 99, 235, 0.10); border: 1px solid rgba(37, 99, 235, 0.22);
@@ -943,7 +973,7 @@ if st.session_state.get('active_dataset_id') != dataset_id:
             flash_message = (f"已切换到「{dataset_manager.display_name(meta)}」："
                              f"上一个数据集的步骤链与结果已清空。")
 
-df, _ = dataset_manager.get_dataset(dataset_id)
+df = _load_frame(dataset_id, meta.get('checksum', ''))
 
 with st.sidebar:
     if flash_message:
@@ -1013,7 +1043,7 @@ with st.sidebar:
 pending_mode = st.session_state.pop('pending_mode', None)
 if pending_mode:
     st.session_state['mode'] = pending_mode
-with st.container(border=True):
+with st.container(border=True, key='mode_bar'):
     mode = st.radio('工作模式', ['自然语言', '手动流程'], horizontal=True, key='mode',
                     help='新手推荐「自然语言」：说一句话自动完成；'
                          '「手动流程」可以自己挑选和编排每个工具。')
@@ -1022,7 +1052,7 @@ with st.container(border=True):
                f"{meta['n_samples']} 行 × {meta['n_features']} 特征）")
 
 if mode == '手动流程':
-    manual_advice = advisor.advise(meta, [s['tool_id'] for s in st.session_state['steps']])
+    manual_advice = get_advice(meta, [s['tool_id'] for s in st.session_state['steps']])
     task_cn = TASK_LABEL.get(meta['task_type'], meta['task_type'])
     flow_line = ' → '.join(item['name'] for item in manual_advice.get('flow_items', [])) or manual_advice.get('flow', '')
     st.caption(f"**数据诊断**：{task_cn}数据；推荐流程：{flow_line}。展开可看数据实况与注意事项。")
@@ -1238,7 +1268,7 @@ else:
     st.subheader('用一句话描述任务（新手推荐）')
     st.caption('不用挑工具：直接说你想做什么，智能体会自动完成「理解意图 → 找数据集 → 挑工具 → 执行 → 解释结果」。'
                '点下面的示例会立即执行，也可以换成自己的说法。')
-    picked_advice = advisor.advise(meta)
+    picked_advice = get_advice(meta)
 
     examples: list[tuple[str, str]] = []
     seen_sentences: set[str] = set()
