@@ -264,6 +264,11 @@ div[data-testid="stLayoutWrapper"]:has(.st-key-mode_bar) {position: sticky; top:
 .st-key-mode_bar [role="radiogroup"] > label:has(input:checked) {
     background: #2563EB; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.26);}
 .st-key-mode_bar [role="radiogroup"] > label:has(input:checked) p {color: #FFFFFF;}
+.st-key-mode_bar [data-testid="stMarkdown"] {display: flex; align-items: center;
+    justify-content: flex-end; min-height: 40px;}
+.st-key-mode_bar [data-testid="stMarkdown"] > div {display: flex; align-items: center;
+    justify-content: flex-end; width: 100%; min-height: 40px;}
+.st-key-mode_bar [data-testid="stMarkdownContainer"] {margin: 0 !important;}
 .mode-context {display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
     gap: 7px; font-size: 0.82rem; color: #64748B; line-height: 1.4;}
 .mode-context strong {color: #0F172A; font-weight: 700;}
