@@ -436,7 +436,7 @@ button:focus-visible, [role="button"]:focus-visible, a:focus-visible,
 .parse-dot {display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #94A3B8;}
 .parse-dot.on {background: #16A34A;}
 .preview-strip {background: #F8FBFF; border: 1px dashed #BFD7FA; border-radius: 10px;
-    padding: 8px 11px; margin: 6px 0 2px; font-size: 0.8rem; color: #334155; line-height: 1.6;}
+    padding: 8px 11px; margin: 8px 0 14px; font-size: 0.8rem; color: #334155; line-height: 1.6;}
 .preview-strip strong {color: #1D4ED8;}
 .action-row {display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 8px;}
 .action-row .stButton {margin: 0;}
