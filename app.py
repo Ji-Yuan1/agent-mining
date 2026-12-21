@@ -285,7 +285,7 @@ div[data-testid="stLayoutWrapper"]:has(.st-key-mode_bar) {position: sticky; top:
     font-weight: 600; color: #334155; border-radius: 12px;}
 [data-testid="stExpander"] summary:hover {background: #F8FAFD; color: #1D4ED8;}
 [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
-    padding: 2px 12px 10px !important; border-top: 1px solid #F1F5F9;}
+    padding: 14px 14px 12px !important; border-top: 1px solid #F1F5F9;}
 [data-testid="stTextArea"] textarea, [data-testid="stTextInput"] input {
     border-radius: 10px !important; border: 1px solid #DCE5F2 !important;
     background: #FFFFFF !important; padding: 9px 11px !important;
