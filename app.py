@@ -1556,6 +1556,13 @@ def _restore_history_cb(entry: dict) -> None:
         st.session_state['pending_mode'] = entry['mode']
 
 
+# 预热首屏数据集的诊断缓存，避免冷启动时 Hero 先出现、下方长时间空白
+_qp_warm = st.query_params.get('ds') if hasattr(st, 'query_params') else None
+_warm_meta = next((it for it in items if _qp_warm and it['dataset_id'] == _qp_warm), None)
+if _warm_meta is None:
+    _warm_meta = labels.get(st.session_state.get('dataset_label')) or items[0]
+get_advice(_warm_meta)
+
 # 顶部 Hero：品牌标签 + 标题 + 副标题 + 使用说明/最近任务弹层，保持首屏紧凑
 with st.container(key='hero'):
     brand_col, help_col, recent_col = st.columns([5, 1, 1], vertical_alignment='center')
