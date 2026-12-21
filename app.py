@@ -54,8 +54,12 @@ st.markdown("""
 [data-testid="stFileUploaderDropzone"] button p::after {
     content: "选择文件"; font-size: 0.9rem; font-weight: 500;}
 [data-testid="stFileUploaderDropzoneInstructions"] {display: none;}
-/* 统一中文字体与控件圆角，让界面更接近成品工具而不是框架默认皮肤 */
-html, body, [class*="st-"] {font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;}
+/* 统一中文字体与控件圆角；必须排除图标元素，否则会覆盖 Streamlit 自带的图标字体，
+   把图标渲染成 keyboard_double_arrow_left / upload_file 这样的英文连字 */
+html, body, [class*="st-"]:not([data-testid="stIconMaterial"]) {
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;}
+[data-testid="stIconMaterial"], .material-symbols-rounded {
+    font-family: "Material Symbols Rounded" !important;}
 div.stButton > button, div[data-testid="stDownloadButton"] > button {border-radius: 10px;}
 /* 数据集信息小标签 */
 .ds-chip {display: inline-block; padding: 2px 9px; margin: 2px 4px 2px 0; border-radius: 999px;

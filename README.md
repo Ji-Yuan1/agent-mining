@@ -19,7 +19,7 @@
 ```powershell
 python -m pip install -r requirements.txt
 python -m streamlit run app.py      # 启动界面
-python -m pytest -q                 # 135 项单元测试与界面冒烟
+python -m pytest -q                 # 136 项单元测试与界面冒烟
 python examples\run_tool.py         # 单工具调用示例
 ```
 
@@ -96,7 +96,7 @@ agent-mining/
 改完代码按下面顺序离线验证（脚本生成的记录写入 `outputs/`，该目录不入库，可随时重跑）：
 
 ```powershell
-python -m pytest -q                    # 135 项单元测试与界面冒烟
+python -m pytest -q                    # 136 项单元测试与界面冒烟
 python scripts\smoke_check.py           # 注册表与数据链路冒烟
 python scripts\audit_tools.py           # 30 个工具 52 项契约与数值审计
 python scripts\verify_cases.py          # 8 条端到端验证用例

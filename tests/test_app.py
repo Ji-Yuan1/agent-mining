@@ -327,3 +327,10 @@ def test_theme_config_defines_cohesive_palette():
     text = config.read_text(encoding='utf-8')
     assert 'primaryColor' in text and 'buttonRadius' in text
     assert 'toolbarMode' not in text
+
+
+def test_custom_font_does_not_override_material_icons():
+    """中文字体规则必须放行 Material Symbols 图标字体，避免图标变成英文连字。"""
+    source = APP.read_text(encoding='utf-8')
+    assert '[data-testid="stIconMaterial"]' in source
+    assert 'font-family: "Material Symbols Rounded" !important' in source
