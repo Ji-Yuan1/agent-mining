@@ -86,17 +86,21 @@ def test_branch_compare_panel_produces_diff_table():
     assert any('差值（B−A）' in columns for columns in tables), tables
 
 
-def test_manual_empty_state_one_click_runs_recommended_flow():
-    """手动模式空状态：点「一键生成推荐流程并执行」应一步完成规划、填链与执行。"""
+def test_manual_empty_state_fills_recommended_flow_before_running():
+    """手动模式空状态：点「一键填入推荐流程」只填步骤链，不自动执行；确认后点「执行流程」才运行。"""
     at = AppTest.from_file(str(APP), default_timeout=120)
     at.run()
     _open_manual(at)
     assert at.session_state['steps'] == []
-    next(b for b in at.button if b.label == '一键生成推荐流程并执行').click()
+    next(b for b in at.button if b.label == '一键填入推荐流程').click()
     at.run()
     assert not at.exception
     ids = [step['tool_id'] for step in at.session_state['steps']]
     assert 'T05' in ids and 'T13' in ids, '分类数据集推荐流程应包含划分与指标'
+    assert at.session_state['manual_result'] is None, '填入步骤后不应自动执行'
+    next(b for b in at.button if b.label == '执行流程').click()
+    at.run()
+    assert not at.exception
     res = at.session_state['manual_result']
     assert res['status'] == 'success'
     assert 'accuracy' in res['metrics'] and res['metrics']['accuracy'] > 0
@@ -168,7 +172,9 @@ def test_mode_switch_keeps_steps_and_last_result():
     at = AppTest.from_file(str(APP), default_timeout=120)
     at.run()
     _open_manual(at)
-    next(b for b in at.button if b.label == '一键生成推荐流程并执行').click()
+    next(b for b in at.button if b.label == '一键填入推荐流程').click()
+    at.run()
+    next(b for b in at.button if b.label == '执行流程').click()
     at.run()
     steps_before = [s['tool_id'] for s in at.session_state['steps']]
     assert steps_before and at.session_state['manual_result']['status'] == 'success'
@@ -312,7 +318,9 @@ def test_manual_run_shows_status_banner_and_report_download():
     at = AppTest.from_file(str(APP), default_timeout=120)
     at.run()
     _open_manual(at)
-    next(b for b in at.button if b.label == '一键生成推荐流程并执行').click()
+    next(b for b in at.button if b.label == '一键填入推荐流程').click()
+    at.run()
+    next(b for b in at.button if b.label == '执行流程').click()
     at.run()
     assert not at.exception
     assert any('**执行完成**' in item.value for item in at.success)

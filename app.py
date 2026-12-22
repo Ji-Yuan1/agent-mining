@@ -46,9 +46,12 @@ def _require_streamlit_runtime() -> None:
 _require_streamlit_runtime()
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_resource(show_spinner=False)
 def _load_frame(dataset_id: str, checksum: str) -> pd.DataFrame:
-    """按数据集 id + 校验和缓存读取结果，切换模式时不再重复解析 CSV。"""
+    """按数据集 id + 校验和缓存读取结果，切换模式或改步骤时不再重读、复制整张宽表。
+
+    界面层只读取这份数据（不改列、不写回），共享同一对象是安全的。
+    """
     df, _ = dataset_manager.get_dataset(dataset_id)
     return df
 
@@ -99,9 +102,18 @@ def _dismiss_guide_cb() -> None:
 
 
 def _capture_page_state() -> dict:
-    """保存当前页面可撤销状态，用于重置/清空/删除步骤后的「撤销」。"""
-    keys = ('steps', 'manual_result', 'agent_result', 'plan_reasons', 'nl_text')
-    return {key: copy.deepcopy(st.session_state.get(key)) for key in keys}
+    """保存当前页面可撤销状态，用于重置/清空/删除步骤后的「撤销」。
+
+    只深拷贝会被原地改动的步骤链；执行结果里可能带着整份宽表，按引用保留，
+    否则每次加删一步都要把大表复制一遍，界面会明显卡顿。
+    """
+    return {
+        'steps': copy.deepcopy(st.session_state.get('steps')),
+        'manual_result': st.session_state.get('manual_result'),
+        'agent_result': st.session_state.get('agent_result'),
+        'plan_reasons': st.session_state.get('plan_reasons'),
+        'nl_text': st.session_state.get('nl_text'),
+    }
 
 
 def _push_undo(message: str, payload: dict) -> None:
@@ -771,6 +783,18 @@ def _render_param_widget(param, spec, meta: dict, df: pd.DataFrame,
     return st.text_input(param.desc or param.name, value=str(current or ''), key=key, help=param_help)
 
 
+@st.cache_data(show_spinner=False)
+def _preprocess_flags(dataset_id: str, checksum: str, target: str | None) -> tuple[bool, bool]:
+    """缓存整表的「有无缺失 / 有无文本列」判断，避免加删步骤时反复扫描宽表。"""
+    data, _ = dataset_manager.get_dataset(dataset_id)
+    features = [c for c in data.columns if c != target]
+    if not features:
+        return False, False
+    has_missing = bool(data[features].isna().any().any())
+    has_text = any(not pd.api.types.is_numeric_dtype(data[c]) for c in features)
+    return has_missing, has_text
+
+
 def _needed_preprocess_steps(df: pd.DataFrame, meta: dict, steps: list[dict]) -> list[dict]:
     """检查建模前是否缺 T01/T04，返回需要补到步骤链最前面的预处理步骤。"""
     target = meta.get('target_col')
@@ -781,10 +805,15 @@ def _needed_preprocess_steps(df: pd.DataFrame, meta: dict, steps: list[dict]) ->
     ids = [step['tool_id'] for step in steps]
     first_model = next((i for i, tool_id in enumerate(ids) if tool_id in model_ids), len(ids))
     before_model = ids[:first_model]
+    checksum = meta.get('checksum') or ''
+    if checksum and meta.get('dataset_id'):
+        has_missing, has_text = _preprocess_flags(meta['dataset_id'], checksum, target)
+    else:
+        has_missing = bool(df[features].isna().any().any())
+        has_text = any(not pd.api.types.is_numeric_dtype(df[c]) for c in features)
     missing: list[dict] = []
-    if df[features].isna().any().any() and 'T01' not in before_model:
+    if has_missing and 'T01' not in before_model:
         missing.append({'tool_id': 'T01', 'params': {'method': 'mean'}})
-    has_text = any(not pd.api.types.is_numeric_dtype(df[c]) for c in features)
     if has_text and 'T04' not in before_model:
         missing.append({'tool_id': 'T04', 'params': {'method': 'label'}})
     return missing
@@ -1169,9 +1198,37 @@ def render_result(result: dict, key: str, explanation: list[str] | None = None,
     for warning in result.get('warnings') or []:
         st.warning(warning)
     # 结果区固定头部：结论 + 报告下载；详细导出仍收在下方，减少长页面来回找
-    report_html = build_report_html(result, explanation)
     dataset = result.get('dataset') or {}
+    data = result.get('data')
     trace_seconds = sum(float(t.get('seconds') or 0) for t in (trace or []))
+    # 指标明细与指标卡口径统一：百分比类指标统一显示为百分比，其余按原格式
+    rows = [{'指标': METRIC_LABELS.get(k, k),
+             '数值': fmt_metric(k, v) if isinstance(v, (int, float)) and not isinstance(v, bool)
+                     else _fmt(cn_value(v))}
+            for k, v in metrics.items()]
+    metrics_frame = pd.DataFrame(rows)
+    # 导出文件按本次运行缓存：宽表的 CSV 序列化要数秒，不能每次加删步骤都重算
+    export_key = result.get('run_id') or f'{key}:{id(result)}'
+    export_cache = st.session_state.setdefault('_export_cache', {})
+    export = export_cache.get(export_key)
+    if export is None:
+        has_data = isinstance(data, pd.DataFrame) and not data.empty
+        record_path = (Path(__file__).resolve().parent / 'outputs' / 'runs' / f"{result['run_id']}.json"
+                       if result.get('run_id') else None)
+        export = {
+            'report': build_report_html(result, explanation).encode('utf-8'),
+            'metrics_csv': metrics_frame.to_csv(index=False).encode('utf-8-sig') if metrics else None,
+            'data_csv': data.to_csv(index=False).encode('utf-8-sig') if has_data else None,
+            'trace_csv': (trace_frame.to_csv(index=False).encode('utf-8-sig')
+                          if trace_frame is not None else None),
+            'figures': {str(path): Path(path).read_bytes()
+                        for path in figures if path and Path(path).exists()},
+            'record': (record_path.read_bytes()
+                       if record_path is not None and record_path.exists() else None),
+        }
+        export_cache[export_key] = export
+        while len(export_cache) > 2:
+            export_cache.pop(next(iter(export_cache)))
     toolbar_col, report_col = st.columns([4, 1.45], vertical_alignment='center')
     toolbar_col.markdown(
         f'<div class="result-toolbar"><span><strong>结果摘要</strong> · '
@@ -1179,7 +1236,7 @@ def render_result(result: dict, key: str, explanation: list[str] | None = None,
         f'{len(trace or [])} 步 · 状态：成功</span>'
         f'<span class="run-elapsed">步骤耗时 {trace_seconds:.2f} 秒</span></div>',
         unsafe_allow_html=True)
-    report_col.download_button('下载完整分析报告（HTML）', report_html.encode('utf-8'),
+    report_col.download_button('下载完整分析报告（HTML）', export['report'],
                                file_name='分析报告.html', mime='text/html',
                                key=f'{key}_report_html', use_container_width=True)
     if metrics:
@@ -1198,13 +1255,6 @@ def render_result(result: dict, key: str, explanation: list[str] | None = None,
         st.markdown('**图表**')
         st.info('本次没有图表；可在步骤链加入画图工具。')
 
-    data = result.get('data')
-    # 指标明细与指标卡口径统一：百分比类指标统一显示为百分比，其余按原格式
-    rows = [{'指标': METRIC_LABELS.get(k, k),
-             '数值': fmt_metric(k, v) if isinstance(v, (int, float)) and not isinstance(v, bool)
-                     else _fmt(cn_value(v))}
-            for k, v in metrics.items()]
-    metrics_frame = pd.DataFrame(rows)
     _top_features = metrics.get('top_features')
     if isinstance(_top_features, list) and _top_features:
         with st.expander('特征重要性 Top', expanded=False):
@@ -1236,32 +1286,36 @@ def render_result(result: dict, key: str, explanation: list[str] | None = None,
     if isinstance(data, pd.DataFrame) and not data.empty:
         with st.expander(f'结果数据预览（前 10 行，共 {len(data)} 行 × {len(data.columns)} 列）',
                          expanded=False):
-            st.dataframe(data.head(10), use_container_width=True)
+            # 宽表只预览前 50 列，避免每次重跑都把几千列数据发给浏览器
+            preview = data.head(10)
+            if len(preview.columns) > 50:
+                preview = preview.iloc[:, :50]
+                st.caption(f'结果共 {len(data.columns)} 列，预览仅显示前 50 列；完整数据请下载 CSV。')
+            st.dataframe(preview, use_container_width=True)
     if trace_frame is not None:
         with st.expander(f'执行轨迹（{len(trace)} 步）', expanded=False):
             st.dataframe(trace_frame, hide_index=True, use_container_width=True)
 
-    run_id = result.get('run_id')
-    record = Path(__file__).resolve().parent / 'outputs' / 'runs' / f'{run_id}.json' if run_id else None
     with st.expander('导出结果', expanded=False, icon=':material/download:'):
-        if metrics:
-            st.download_button('下载指标表（CSV）', metrics_frame.to_csv(index=False).encode('utf-8-sig'),
+        if export['metrics_csv'] is not None:
+            st.download_button('下载指标表（CSV）', export['metrics_csv'],
                                file_name='指标.csv', mime='text/csv', key=f'{key}_metrics_csv')
-        if isinstance(data, pd.DataFrame) and not data.empty:
+        if export['data_csv'] is not None:
             st.download_button(f'下载完整结果数据（CSV，共 {len(data)} 行）',
-                               data.to_csv(index=False).encode('utf-8-sig'),
+                               export['data_csv'],
                                file_name='结果数据.csv', mime='text/csv', key=f'{key}_data_csv')
         for index, path in enumerate(figures):
-            if path and Path(path).exists():
-                st.download_button(f'下载第 {index + 1} 张图（PNG）', Path(path).read_bytes(),
+            blob = export['figures'].get(str(path))
+            if blob is not None:
+                st.download_button(f'下载第 {index + 1} 张图（PNG）', blob,
                                    file_name=Path(path).name, mime='image/png',
                                    key=f'{key}_fig_{index}')
-        if trace_frame is not None:
-            st.download_button('下载执行轨迹（CSV）', trace_frame.to_csv(index=False).encode('utf-8-sig'),
+        if export['trace_csv'] is not None:
+            st.download_button('下载执行轨迹（CSV）', export['trace_csv'],
                                file_name='执行轨迹.csv', mime='text/csv', key=f'{key}_trace_csv')
-        if record is not None and record.exists():
-            st.download_button('下载运行记录（JSON）', record.read_bytes(),
-                               file_name=f'{run_id}.json', mime='application/json',
+        if export['record'] is not None:
+            st.download_button('下载运行记录（JSON）', export['record'],
+                               file_name=f"{result.get('run_id', 'run')}.json", mime='application/json',
                                key=f'{key}_run_json')
         if not metrics and not (isinstance(data, pd.DataFrame) and not data.empty) and not figures:
             st.caption('除分析报告外，本次没有其他可导出的结果文件。')
@@ -2120,15 +2174,17 @@ if mode == '手动流程':
                 with st.container(border=True, key='empty_steps'):
                     st.markdown('**还没有步骤**')
                     col_auto, col_nl = st.columns(2)
-                    if col_auto.button('一键生成推荐流程并执行', type='primary', key='auto_plan_run',
+                    if col_auto.button('一键填入推荐流程', type='primary', key='auto_plan_fill',
+                                       help='只把推荐步骤填进步骤链，不会自动执行；确认后再点「执行流程」。',
                                        use_container_width=True):
                         plan = _recommended_plan(meta)
                         if plan['supported']:
+                            _push_steps_undo('已填入推荐流程')
                             st.session_state['steps'] = [
                                 {'tool_id': s['tool_id'], 'params': dict(s['params'])} for s in plan['steps']]
                             st.session_state['plan_reasons'] = plan['reasons']
-                            st.session_state['manual_result'] = _run_manual_pipeline(
-                                dataset_id, st.session_state['steps'])
+                            st.session_state['manual_result'] = None
+                            st.session_state['editing_step'] = None
                             st.rerun()
                         else:
                             st.session_state['plan_reasons'] = plan['reasons']

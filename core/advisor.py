@@ -9,6 +9,8 @@ advise() 支持传入当前步骤链（steps），从而：
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import pandas as pd
 
 from . import dataset_manager
@@ -84,23 +86,65 @@ def _scale_needed(df: pd.DataFrame, cols: list[str]) -> tuple[bool, float]:
     return max(spans) / min(spans) >= 50, max(spans) / min(spans)
 
 
+def _analyze_raw(dataset_id: str, task: str | None, target: str | None) -> dict:
+    """读取并统计与步骤链无关的数据事实（缺失、文本列、量纲、类别分布等）。"""
+    df, _ = dataset_manager.get_dataset(dataset_id)
+    rows, cols = df.shape
+    feature_cols = [c for c in df.columns if c != target]
+    facts = {
+        'rows': rows,
+        'cols': cols,
+        'n_features': len(feature_cols),
+        'missing': int(df.isna().sum().sum()),
+        'missing_cols': tuple(c for c in df.columns if df[c].isna().any()),
+        'text_cols': tuple(c for c in feature_cols
+                           if not pd.api.types.is_numeric_dtype(df[c])),
+        'has_target': bool(target and target in df.columns),
+    }
+    facts['need_scale'], facts['span_ratio'] = _scale_needed(df, feature_cols)
+    if task == 'classification' and facts['has_target']:
+        counts = df[target].value_counts(dropna=True)
+        facts['class_counts'] = tuple((k, int(v)) for k, v in counts.items())
+    elif task == 'regression' and facts['has_target']:
+        col = df[target]
+        if pd.api.types.is_numeric_dtype(col):
+            facts['target_range'] = (float(col.min()), float(col.max()), float(col.mean()))
+    return facts
+
+
+@lru_cache(maxsize=16)
+def _analyze_cached(dataset_id: str, checksum: str, task: str | None,
+                    target: str | None) -> dict:
+    """按数据集指纹缓存统计结果，加删步骤时不再重读 CSV、重扫整张宽表。"""
+    return _analyze_raw(dataset_id, task, target)
+
+
+def _analyze(meta: dict) -> dict:
+    """取数据事实：真实数据集带校验和走缓存；无校验和的临时元信息直接现算，避免串数据。"""
+    checksum = meta.get('checksum') or ''
+    if checksum:
+        return _analyze_cached(meta['dataset_id'], checksum,
+                               meta.get('task_type'), meta.get('target_col'))
+    return _analyze_raw(meta['dataset_id'], meta.get('task_type'), meta.get('target_col'))
+
+
 def advise(meta: dict, steps: list[str] | None = None) -> dict:
     """生成建议：结论、可做/不可做、推荐流程、示例句与注意事项。
 
     steps 为当前步骤链里已加入的工具编号（可含重复、可为空），用于标记已完成步骤。
     """
-    df, _ = dataset_manager.get_dataset(meta['dataset_id'])
     target = meta.get('target_col')
     task = meta.get('task_type')
     short = _short_name(meta)
-    rows, cols = df.shape
+    facts = _analyze(meta)
+    rows, cols = facts['rows'], facts['cols']
+    n_features = facts['n_features']
     done = set(steps or [])
 
-    feature_cols = [c for c in df.columns if c != target]
-    text_cols = [c for c in feature_cols if not pd.api.types.is_numeric_dtype(df[c])]
-    missing = int(df.isna().sum().sum())
-    missing_cols = [c for c in df.columns if df[c].isna().any()]
-    need_scale, span_ratio = _scale_needed(df, feature_cols)
+    text_cols = facts['text_cols']
+    missing = facts['missing']
+    missing_cols = facts['missing_cols']
+    need_scale, span_ratio = facts['need_scale'], facts['span_ratio']
 
     tips: list[str] = []
     can_do: list[str] = []
@@ -126,14 +170,14 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
         else:
             tips.append(f'{len(text_cols)} 个文本列（{shown_cols}），必须先「类别编码」把文字变成数字，否则模型读不懂。')
 
-    if task == 'classification' and target in df.columns:
-        series = df[target]
-        counts = series.value_counts(dropna=True)
-        n_class = int(counts.size)
-        share = float(counts.iloc[0] / counts.sum()) if counts.sum() else 0
-        detail = '、'.join(f'{k} {int(v)} 条' for k, v in counts.items())
+    if task == 'classification' and facts['has_target']:
+        class_counts = facts.get('class_counts', ())
+        n_class = len(class_counts)
+        total = sum(v for _, v in class_counts)
+        share = float(class_counts[0][1] / total) if total else 0
+        detail = '、'.join(f'{k} {int(v)} 条' for k, v in class_counts)
         summary = (f'这是一份分类数据：{rows} 行 × {cols} 列'
-                   f'（{len(feature_cols)} 个特征 + 目标列），目标列「{target}」有 {n_class} 个类别'
+                   f'（{n_features} 个特征 + 目标列），目标列「{target}」有 {n_class} 个类别'
                    f'（{detail}）。适合训练分类模型、看指标与画图。')
         can_do = [f'分类建模（朴素贝叶斯、决策树、随机森林等 {_count_tools("classify")} 种）',
                   f'评估指标、混淆矩阵与交叉验证（共 {_count_tools("evaluate")} 个）',
@@ -151,7 +195,7 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
                 tips.append(f'各列数值范围相差约 {span_ratio:.0f} 倍。推荐流程用随机森林，可以跳过标准化；'
                             '若换成 K 近邻 / SVM / 逻辑回归，前面必须先加一步「标准化」。')
         if share >= 0.75:
-            tips.append(f'类别不平衡：{counts.index[0]} 占 {share:.0%}，只看准确率会被多数类带偏，'
+            tips.append(f'类别不平衡：{class_counts[0][0]} 占 {share:.0%}，只看准确率会被多数类带偏，'
                         '重点看精确率、召回率与 F1。')
         if rows < 200:
             tips.append(f'只有 {rows} 条样本，单次划分的测试集很少，指标波动大；'
@@ -161,8 +205,8 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
                         '数据轮换切 5 折，每折当一次测试集，看均值与标准差。')
         if n_class > 2:
             tips.append(f'目标列是 {n_class} 类多分类，混淆矩阵会变成 {n_class}×{n_class}，看图时注意对角线。')
-        if len(feature_cols) >= 30:
-            tips.append(f'特征有 {len(feature_cols)} 列，画图或聚类前可先做主成分降维（T06）。')
+        if n_features >= 30:
+            tips.append(f'特征有 {n_features} 列，画图或聚类前可先做主成分降维（T06）。')
 
         sentences = [
             f'用{short}数据跑随机森林，看看准确率怎么样',
@@ -172,7 +216,7 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
         ]
 
     elif task == 'clustering' or not target:
-        summary = (f'这是一份没有答案列的数据：{rows} 行 × {cols} 列，共 {len(feature_cols)} 个特征（全部用于聚类或降维）。'
+        summary = (f'这是一份没有答案列的数据：{rows} 行 × {cols} 列，共 {n_features} 个特征（全部用于聚类或降维）。'
                    '没有“标准答案”，做不了分类，但可以聚类分组、降维和画图。')
         can_do = [f'聚类分组（K 均值 / 密度聚类 / 层次聚类，共 {_count_tools("cluster")} 种）',
                   '轮廓系数评估分组质量',
@@ -194,12 +238,13 @@ def advise(meta: dict, steps: list[str] | None = None) -> dict:
         ]
 
     else:  # regression：连续目标
-        col = df[target] if target in df.columns else None
         rng = ''
-        if col is not None and pd.api.types.is_numeric_dtype(col):
-            rng = f'（约 {col.min():.4g} ~ {col.max():.4g}，均值 {col.mean():.4g}）'
+        target_range = facts.get('target_range')
+        if target_range is not None:
+            lo, hi, mean = target_range
+            rng = f'（约 {lo:.4g} ~ {hi:.4g}，均值 {mean:.4g}）'
         summary = (f'这是一份回归型数据：{rows} 行 × {cols} 列'
-                   f'（{len(feature_cols)} 个特征 + 目标列），目标列「{target}」是连续数值{rng}。'
+                   f'（{n_features} 个特征 + 目标列），目标列「{target}」是连续数值{rng}。'
                    '适合训练回归模型预测数值，也能画图看分布与相关性。')
         can_do = [f'回归建模（线性回归 / 随机森林回归，共 {_count_tools("regression")} 种）',
                   '回归指标（MAE、RMSE、R²）与预测真实对比图',
